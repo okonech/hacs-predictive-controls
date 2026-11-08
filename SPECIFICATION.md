@@ -2642,16 +2642,16 @@ OFF direction as synthetic boundaries, not historical latent state or actuation.
 Internal occupancy remains active through public OFF19:07:13.818Z; timers alone
 stay OFF and new motion19:54:00.413281Z produces the next public ON.
 
-| Executed Gate | Completed Result |
-| --- | --- |
-| Explicit full `test_inc_` corpus |89 passed,37.73s; no failure/error/skip |
-| Full `.venv/bin/pytest -q` |3531 passed,222.52s; XML confirms3531 cases, zero failure/error/skip |
-| Fresh whole-package statement/branch coverage |100%/100%,8495 statements/3292 branches; zero missing/partial; no exclusions added |
-| All `npm run test:frontend` cases |308 passed,3351.926026ms; zero cancellation/failure/skip |
-| Repository Ruff / normal-config strict mypy |Pass;184 files checked by mypy |
-| `npm run check:frontend` |TypeScript and source/shipped-build freshness pass; unchanged346980-byte panels/7280-byte helpers |
-| Standalone100-event benchmark |Pass;11 positive workloads100/100, worst p99/max2.899332/3.041630ms; rejected100/100 with zero ON, p99/max2.495186/2.820803ms; all sample/correctness/fanout/timer gates pass |
-| Independent final read-only source review |No concrete defect in resident/health separation, publication/recovery, persistence or YAML extension preservation |
+| Executed Gate                                 | Completed Result                                                                                                                                                              |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Explicit full `test_inc_` corpus              | 89 passed,37.73s; no failure/error/skip                                                                                                                                       |
+| Full `.venv/bin/pytest -q`                    | 3531 passed,222.52s; XML confirms3531 cases, zero failure/error/skip                                                                                                          |
+| Fresh whole-package statement/branch coverage | 100%/100%,8495 statements/3292 branches; zero missing/partial; no exclusions added                                                                                            |
+| All `npm run test:frontend` cases             | 308 passed,3351.926026ms; zero cancellation/failure/skip                                                                                                                      |
+| Repository Ruff / normal-config strict mypy   | Pass;184 files checked by mypy                                                                                                                                                |
+| `npm run check:frontend`                      | TypeScript and source/shipped-build freshness pass; unchanged346980-byte panels/7280-byte helpers                                                                             |
+| Standalone100-event benchmark                 | Pass;11 positive workloads100/100, worst p99/max2.899332/3.041630ms; rejected100/100 with zero ON, p99/max2.495186/2.820803ms; all sample/correctness/fanout/timer gates pass |
+| Independent final read-only source review     | No concrete defect in resident/health separation, publication/recovery, persistence or YAML extension preservation                                                            |
 
 The first full run retained3525 passes/4 failures and99.97% coverage. Named
 synthetic qualifications, not frozen incident oracles, were reconciled:
