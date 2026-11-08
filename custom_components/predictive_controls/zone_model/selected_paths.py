@@ -549,6 +549,7 @@ class SelectedPaths:
 
     def _continuation(
         self, target: SelectedVisit, states: dict[str, EpisodeState],
+        resident_nodes: frozenset[str] = frozenset(),
     ) -> tuple[SelectedPath, tuple[SelectedVisit, ...]] | None:
         endpoints: list[SelectedPath] = []
         branches: list[tuple[SelectedPath, tuple[SelectedVisit, ...]]] = []
@@ -566,9 +567,15 @@ class SelectedPaths:
                 incoming = [p for p in endpoints if p.endpoint.zone != target.zone
                             and p.spatial_at > latest_resident]
                 endpoints = incoming or residents
-            selected = max(endpoints, key=lambda p: (p.updated_at, _path_key(p)))
+            selected = max(endpoints, key=lambda path: (
+                not (path.endpoint.node_id in resident_nodes
+                     and path.endpoint.zone != target.zone),
+                path.updated_at, _path_key(path),
+            ))
             return selected, selected.route
         return max(branches, key=lambda item: (
+            not (item[0].endpoint.node_id in resident_nodes
+                 and item[0].endpoint.zone != target.zone),
             item[1][-1].at, item[0].updated_at,
             _path_key(item[0]), item[0].causal_rank(item[1][-1]),
         ), default=None)
@@ -616,14 +623,20 @@ class SelectedPaths:
                       else old.spatial_at)
         return _normalized_path(visits, route, witnesses, spatial_at, confidence)
 
-    def _install(self, path: SelectedPath, old: SelectedPath | None = None) -> None:
+    def _install(
+        self, path: SelectedPath, old: SelectedPath | None = None,
+        resident_nodes: frozenset[str] = frozenset(),
+    ) -> None:
         slots = list(self._paths)
         if old is not None:
             index = slots.index(old)
         elif None in slots:
             index = slots.index(None)
         else:
-            index = min(range(len(slots)), key=lambda i: self._weakness(slots[i]))
+            index = min(enumerate(slots), key=lambda item: (
+                item[1] is not None and item[1].endpoint.node_id in resident_nodes,
+                self._weakness(item[1]),
+            ))[0]
         slots[index] = path
         self._paths = _canonical(tuple(slots))
 
@@ -646,6 +659,7 @@ class SelectedPaths:
         self, effect: EpisodeEffect, state: EpisodeState,
         states: tuple[EpisodeState, ...],
         *, before: tuple[EpisodeState, ...] | None = None,
+        resident_nodes: frozenset[str] = frozenset(),
     ) -> TraversalAuthorization | None:
         """Select from PRE-event ledger before recording the new target origin.
 
@@ -669,7 +683,7 @@ class SelectedPaths:
             self.reconcile(states, effect.at)
             return None
         target = self._visit(effect)
-        continuation = self._continuation(target, current)
+        continuation = self._continuation(target, current, resident_nodes)
         old: SelectedPath | None = None
         source: SelectedVisit | None = None
         if continuation is not None:
@@ -693,7 +707,7 @@ class SelectedPaths:
             provenance_kind="selected_path",
             selected_source_episode_ids=() if source is None else (source.episode_id,),
         )
-        self._install(path, old)
+        self._install(path, old, resident_nodes)
         if source is not None:
             record = self._sources[source.node_id]
             if record.episode_id == source.episode_id:
@@ -705,6 +719,7 @@ class SelectedPaths:
     def adopt(
         self, effect: EpisodeEffect, state: EpisodeState,
         authorization: TraversalAuthorization,
+        *, resident_nodes: frozenset[str] = frozenset(),
     ) -> None:
         """Record an independently authorized ordinary target, not its token past.
 
@@ -727,7 +742,10 @@ class SelectedPaths:
                 or authorization.authorized_at != effect.at):
             return
         target = self._visit(effect)
-        self._install(SelectedPath((target,), (target,), target.at))
+        self._install(
+            SelectedPath((target,), (target,), target.at),
+            resident_nodes=resident_nodes,
+        )
         self._record(effect, consumed=True)
 
     def set_count(self, count: int, at: datetime) -> None:

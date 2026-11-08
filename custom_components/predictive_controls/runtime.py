@@ -22,6 +22,7 @@ from .const import (
     DISPATCH_UPDATE,
 )
 from .events import OccupancyEvent, event_from_entity
+from .manual_off import ManualOff
 from .markov import MarkovChain, Prediction
 from .model import PredictiveMap
 from .occupancy_settings import (
@@ -85,6 +86,7 @@ class PredictiveControlsRuntime:
         self._automation_summary_cache: dict[object, object] = {}
         self._dispatch_depth = 0
         self.visitors = VisitorsMode(predictive_map.zones())
+        self.manual_off = ManualOff(predictive_map)
         self._unsubscribe_visitors_deadline: object | None = None
 
     @property
@@ -182,6 +184,9 @@ class PredictiveControlsRuntime:
         )
         if self.visitors.enabled or self.visitors.held_zones:
             payload["visitors_mode"] = self.visitors.store_data()
+        manual = self.manual_off.store_data()
+        if manual is not None:
+            payload["manual_off"] = manual
         if self._safe_bootstrap_complete:
             self._restore_rejected = False
         return payload
@@ -198,6 +203,8 @@ class PredictiveControlsRuntime:
         now = _as_utc(now)
         if not self.visitors.restore(stored_state.get("visitors_mode"), now):
             _LOGGER.warning("Rejected stored Visitors mode; resetting to disabled")
+        if not self.manual_off.restore(stored_state.get("manual_off"), now):
+            _LOGGER.warning("Rejected stored manual OFF state; resetting suppression")
         self._schedule_visitors_deadline(now)
         if self.confidence.restore_state(stored_state, now):
             self._sync_expected_occupants(now)
@@ -335,6 +342,18 @@ class PredictiveControlsRuntime:
         if entity_id is None or new_state is None:
             return
 
+        if self.manual_off.zone_for_entity(str(entity_id)) is not None:
+            self.confidence._assert_mutation_allowed()
+            if self.manual_off.accept(
+                str(entity_id), str(new_state.state),
+                getattr(new_state, "attributes", None), now,
+            ):
+                try:
+                    self._publish_update()
+                finally:
+                    self.schedule_transition_count_save()
+            return
+
         if str(entity_id) == self.expected_occupants_entity:
             changed = False
             try:
@@ -394,7 +413,7 @@ class PredictiveControlsRuntime:
         changed = False
         try:
             changed = self.confidence.expire_transient_state(now, defer_learning=True)
-            if changed:
+            if changed or self.manual_off.pending_publication:
                 self._publish_update()
         except Exception:
             changed = True
@@ -452,6 +471,17 @@ class PredictiveControlsRuntime:
 
         self.confidence._assert_mutation_allowed()
         self.last_occupancy_event = occupancy_event
+        previous_episode = None
+        if occupancy_event.zone in self.manual_off.suppressed_zones:
+            previous_episode = next(
+                state.episode_id for state in self.confidence.episode_states
+                if state.node_id == occupancy_event.node_id
+            )
+
+        def publish_observation() -> None:
+            self._recover_manual_off(occupancy_event, previous_episode)
+            self._publish_update()
+
         try:
             self.visitors.observe(occupancy_event, processing_at)
             self._sync_expected_occupants(processing_at)
@@ -460,7 +490,7 @@ class PredictiveControlsRuntime:
                 processing_at=processing_at,
                 emit_activation=process_prediction_actions,
                 defer_learning=True,
-                publication_callback=self._publish_update,
+                publication_callback=publish_observation,
             )
             if occupancy_event.state == "on":
                 self._update_prediction_diagnostics(occupancy_event.node_id)
@@ -481,11 +511,29 @@ class PredictiveControlsRuntime:
                 self.last_zone_update.current.reason,
             )
 
-            self._publish_update()
+            publish_observation()
         finally:
             # Accepted evidence is committed even when a subscriber raises.
             # Preserve its deadlines and coalesced save before propagating failure.
+            self._recover_manual_off(occupancy_event, previous_episode)
             self._finish_learning(processing_at, save=True)
+
+    def _recover_manual_off(
+        self, event: OccupancyEvent, previous_episode: str | None,
+    ) -> None:
+        if event.state != "on" or event.zone not in self.manual_off.suppressed_zones:
+            return
+        current = next(state for state in self.confidence.episode_states
+                       if state.node_id == event.node_id)
+        self.manual_off.recover(
+            event.zone, event.event_at,
+            fresh=current.known_on and current.episode_id != previous_episode
+            and current.started_at == event.event_at,
+        )
+
+    def acknowledge_manual_off(self, zone: str, command_at: datetime) -> None:
+        if self.manual_off.acknowledge(zone, command_at, datetime.now(UTC)):
+            self.schedule_transition_count_save()
 
     def observe_node(self, node_id: str, now: datetime) -> None:
         now = _as_utc(now)
@@ -587,13 +635,15 @@ class PredictiveControlsRuntime:
 
     def _tracked_entity_ids(self) -> tuple[str, ...]:
         return tracked_entity_ids(
-            self.map.entity_ids(),
+            (*self.map.entity_ids(), *self.manual_off.entity_ids),
             self.expected_occupants_entity,
         )
 
     def _current_snapshot(self, now: datetime) -> tuple[OccupancyEvent, ...]:
         snapshot: list[OccupancyEvent] = []
         for entity_id in self.map.entity_ids():
+            if self.manual_off.zone_for_entity(entity_id) is not None:
+                continue
             state = self.hass.states.get(entity_id)
             if state is None:
                 continue

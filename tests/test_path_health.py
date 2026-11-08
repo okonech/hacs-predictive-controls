@@ -145,6 +145,27 @@ def test_supported_on_then_path_loss_starts_at_current_frontier() -> None:
     assert scene.advance(11600) == (warning("a", "assertion_timeout", 11600, 11600),)
 
 
+def test_qualified_residency_only_clears_timeout_not_jump_or_flapping() -> None:
+    scene = Scene()
+    for seconds in range(0, 100, 10):
+        scene.cycle(seconds, 1)
+    scene.send(100, ("on", "off"))
+    scene.health.record_unsupported_jump("a", at(100), EMPTY)
+    resident = frozenset({"a"})
+    scene.health.observe(scene.episodes, at(100), EMPTY, resident_nodes=resident)
+    occurrences = scene.health.advance(at(700), EMPTY, resident_nodes=resident)
+    assert {row.reason for row in occurrences if row.cleared_at is None} == {
+        "unsupported_jump", "sustained_flapping",
+    }
+    assert scene.health.states[0].unsupported_started_at is None
+    occurrences = scene.health.advance(at(701), EMPTY)
+    assert scene.health.states[0].unsupported_started_at == at(701)
+    assert not any(row.reason == "assertion_timeout" for row in occurrences)
+    occurrences = scene.health.advance(at(1301), EMPTY)
+    assert any(row.reason == "assertion_timeout" and row.cleared_at is None
+               for row in occurrences)
+
+
 @pytest.mark.parametrize("phase", ("off", "unknown", "unavailable"))
 def test_off_or_unknown_interrupts_unsupported_duration(phase: str) -> None:
     scene = Scene()

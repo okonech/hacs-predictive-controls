@@ -1191,8 +1191,11 @@ def test_runtime_provisional_conflict_inputs_keep_only_selected_n_slots(
         located = tuple(p for p in snapshot.selected_paths if p is not None)
         assert len(located) == count
         assert {p.endpoint.node_id for p in located} == (
-            {"dm"} if count == 1 else {"am", "dm"}
+            {"dm"} if count == 1 else {"target", "dm"}
         )
+        target = next(b for b in snapshot.belief_states if b.zone == "target")
+        evidence = target.occupancy_evidence
+        assert evidence is not None and evidence.resolved_at is None
         assert all(p.track_confidence == "provisional" for p in located)
         assert replay.view().active("dm")
         assert not replay.view().active("d")

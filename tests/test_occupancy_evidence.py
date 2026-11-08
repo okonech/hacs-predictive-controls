@@ -170,7 +170,7 @@ def test_established_resolution_is_not_restorable_under_strict_only_fingerprint(
 
     mapping = evidence_map()
     fingerprint = persistence._target_map_fingerprint_payload(mapping)
-    assert fingerprint["occupancy_evidence_version"] == 2
+    assert fingerprint["occupancy_evidence_version"] == 3
     with RuntimeScenario(at(0)) as scenario:
         replay = scenario.create(mapping, 2)
         ambiguous(replay)
@@ -192,6 +192,59 @@ def test_established_resolution_is_not_restorable_under_strict_only_fingerprint(
     monkeypatch.setattr(persistence, "_decode_snapshot", forbidden)
     with pytest.raises(ValueError, match="fingerprint"):
         restore_target_state(mapping, payload, at(1022))
+
+
+@pytest.mark.parametrize("count", (0, 1, 2))
+@pytest.mark.parametrize("withdrawal", (
+    "none", "resolved", "generation", "occurrence", "off", "unknown", "unqualified",
+))
+def test_qualified_residency_uses_exact_evidence_not_retired_history(
+    count: int, withdrawal: str,
+) -> None:
+    with RuntimeScenario(at(0)) as scenario:
+        replay = scenario.create(evidence_map(), 2)
+        for seconds, node in enumerate(("a", "b", "room", "x", "y", "z", "w")):
+            replay.send(f"binary_sensor.{node}", "on", at(seconds))
+        replay.advance(at(1000))
+        engine = replay.runtime.confidence._engine
+        assert engine is not None
+        snapshot = engine.snapshot
+        belief = next(row for row in snapshot.belief_states if row.zone == "room")
+        evidence = belief.occupancy_evidence
+        assert evidence is not None and evidence.resolved_at is None
+        assert "room" not in engine._selected_paths.covered_nodes
+        if withdrawal == "resolved":
+            evidence = replace(
+                evidence, resolved_at=at(1000), resolution_kind="direct_departure",
+            )
+        elif withdrawal == "generation":
+            evidence = replace(evidence, latest=OccupancyObservation(
+                "room", f"room:2:{at(3).isoformat()}", "positive", at(3),
+            ))
+        elif withdrawal == "unqualified":
+            evidence = replace(evidence, admission_probability=0.01)
+        beliefs = tuple(
+            replace(row, occupancy_evidence=evidence) if row.zone == "room" else row
+            for row in snapshot.belief_states
+        )
+        states = tuple(
+            replace(row, alias_states=(("binary_sensor.room", withdrawal),))
+            if row.node_id == "room" and withdrawal in {"off", "unknown"}
+            else replace(row, started_at=at(3))
+            if row.node_id == "room" and withdrawal == "occurrence" else row
+            for row in snapshot.episode_states
+        )
+        assert engine._qualified_resident_nodes(
+            states, beliefs=beliefs, count=count,
+        ) == (frozenset({"room"}) if count and withdrawal == "none" else frozenset())
+        with pytest.raises(ValueError, match="aggregate/coverage"):
+            ZoneModelEngine.restore(evidence_map(), replace(
+                snapshot, path_health=tuple(
+                    replace(row, unsupported_started_at=at(1000))
+                    if row.node_id == "room" else row
+                    for row in snapshot.path_health
+                ),
+            ), (), at(1000))
 
 
 def test_slot_older_than_latest_room_detection_never_proves_absence() -> None:

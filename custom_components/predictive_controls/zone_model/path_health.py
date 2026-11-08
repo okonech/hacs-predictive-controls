@@ -203,11 +203,14 @@ class PathHealth:
                     state, completed_cycles=retained_cycles,
                 )
 
-    def _support(self, state: PathHealthState, at: datetime, covered: bool) -> None:
+    def _support(
+        self, state: PathHealthState, at: datetime, covered: bool, resident: bool,
+    ) -> None:
         start = state.unsupported_started_at
         if state.phase != "on" or covered:
-            start = None
             self._warning(state, "unsupported_jump", at, None)
+        if state.phase != "on" or covered or resident:
+            start = None
         elif start is None:
             start = at
         if start != state.unsupported_started_at:
@@ -222,6 +225,7 @@ class PathHealth:
     def observe(
         self, states: tuple[EpisodeState, ...], at: datetime,
         covered_nodes: frozenset[str], *, bootstrap: bool = False,
+        resident_nodes: frozenset[str] = frozenset(),
     ) -> None:
         """Record aggregate edges, including flaps suppressed by inference.
 
@@ -256,7 +260,10 @@ class PathHealth:
                     if phase == "on" and not bootstrap else None
                 ),
             )
-            self._support(state, at, state.node_id in covered_nodes)
+            self._support(
+                state, at, state.node_id in covered_nodes,
+                state.node_id in resident_nodes,
+            )
             self._warning(
                 state, "sustained_flapping", at,
                 cycles[-1] if len(cycles) == QUICK_CYCLE_COUNT else None,
@@ -280,12 +287,16 @@ class PathHealth:
 
     def advance(
         self, at: datetime, covered_nodes: frozenset[str],
+        *, resident_nodes: frozenset[str] = frozenset(),
     ) -> tuple[ReliabilityWarningOccurrence, ...]:
         """Return the full latest-per-node/reason ledger, including cleared rows."""
         self._frontier(at, covered_nodes)
         self._progress(at)
         for state in self.states:
-            self._support(state, at, state.node_id in covered_nodes)
+            self._support(
+                state, at, state.node_id in covered_nodes,
+                state.node_id in resident_nodes,
+            )
         self._at = at
         return tuple(self._occurrences[key] for key in sorted(self._occurrences))
 

@@ -13,14 +13,46 @@ until a supported latest-source departure or count-complete outside proof.
 [retained scenario](tests/incidents/test_inc_2026_11_02_2356z_guest_bedroom_missed_activation.py)
 now embeds the user-approved November3 reciprocal Foyer/Guest adjacency and
 passes: Guest acquires via Dining->Foyer->Guest at00:05:03 and stays ON. Package
-behavior is unchanged by it; the map is not yet loaded in Home Assistant.
-**Prior baseline validation passed (2026-11-02):**3440 Python tests,
-100% statement and branch coverage; distinct85 incident,113 scenario and308
-frontend cases pass.
-Ruff, mypy, strict types, shipped build/freshness, independent review and standalone
-100-event performance gates pass with unchanged100% coverage and5ms p99 limits.
+behavior is unchanged by that configuration correction. November7 read-only
+diagnostics confirm the reciprocal adjacency is loaded; no agent live load occurred.
+**Current local validation passed (2026-11-07):**3531 Python tests,
+100% statement and branch coverage (8495 statements/3292 branches); distinct89
+incident and308 frontend cases pass. Ruff, strict mypy184 files, TypeScript,
+shipped build/freshness, independent source review and standalone100-event gates
+pass with unchanged100% coverage and5ms p99 limits. Qualified-residency verification
+and the optional manual-OFF public policy are implemented locally, not deployed.
 [Section 19.0](#current-local-conformance) distinguishes current results from
 historical green. No deployment, live restart or physical actuation is claimed.
+
+### Approved qualified-residency verification amendment - 2026-11-07
+
+The user approved correcting Guest occupancy verification after its movement
+history retired, while retaining path-required acquisition and exactly N slots.
+Implementation and final local validation pass; Section19.0 records evidence
+and separate operational blockers. This supersedes selected-only HEALTH001 and PATH008 ranking where they
+conflict with the following requirements; all frozen incident oracles remain.
+
+- **REQ-PATH-011:** Derive resident support only from existing qualified,
+  unresolved PATH009 evidence with positive count and an exact latest mapped
+  noninteraction stay-node episode/occurrence match whose aggregate remains
+  known ON. Continued matching ON retains verification beyond traversal trust
+  expiry; it supplies no new movement origin or acquisition authority. OFF,
+  unknown, generation mismatch, resolution and count0 withdraw verification
+  without resolving evidence. Within existing endpoint/resident/incoming priority
+  classes, prefer compatible paths without a different-zone qualified resident
+  endpoint before recency tie-breaks. Independent installation remains U-first,
+  then prefers unprotected slots before weakest/oldest. Preserve count-reduction
+  ranking, fallback continuation, irreversible consumption and four-visit bounds.
+  Do not split one history into two slots or promise unique person assignments.
+- **REQ-HEALTH-001 amendment:** Unsupported-ON timeout requires neither selected
+  coverage nor qualified resident support. Residency clears only this timeout,
+  never unsupported-jump or quick-cycle warnings. Keep exact old-deadline-first
+  ordering and use immutable pre-operation physical projections at each frontier.
+- **REQ-STATE-014 amendment:** Increment occupancy-evidence semantics from2 to3;
+  strict matching restore validates resident support against snapshot evidence,
+  episodes and count before advancement. Preserve historical fingerprint recipes
+  and reject incompatible inference before decoding; retain Store7/v4 and
+  selected-path v2. No new serialized inference field is required.
 
 ### Approved unresolved occupancy amendment - 2026-11-01
 
@@ -130,8 +162,10 @@ their local validation. Frozen incident assertions remain retained.
   reject, isolated historical readers remain separate. Local validation is recorded
   in [Section 19.0](#current-local-conformance), separately from deployment.
 - **REQ-HEALTH-001:** Report a diagnostic warning after600 uninterrupted observed
-  seconds ON without selected path support, starting at the later ON/support-loss
-  frontier. Recover on OFF/support; unknown intervals cannot count as known ON.
+  seconds ON without selected coverage or PATH011 qualified resident support,
+  starting at the later ON/support-loss frontier. Recover on OFF/support;
+  unknown intervals cannot count as known ON. Residency affects this timeout
+  only, never movement authority, unsupported-jump or quick-cycle warnings.
 - **REQ-HEALTH-002, user-approved recalibration (2026-09-16):** Warn at the tenth
   completed quick physical ON/OFF cycle in `(now-1200s,now]`, not at nine.
   Shared quick-cycle calibration remains ON<=60s;
@@ -217,7 +251,8 @@ suffix retirement only while bounded selected overlap remains supported.
   activation. An actual adjacent target detection remains required.
 - **REQ-PATH-008:** Select against pre-input eligible sources before append/bound
   eviction. Preserve endpoint/resident/incoming priority and causal equal-time
-  ordering; a saved tip continues via its witnessed prefix, never chronological
+  ordering, with PATH011's qualified-resident preference inside those classes;
+  a saved tip continues via its witnessed prefix, never chronological
   visit adjacency. Stable clear, unavailable/current-generation mismatch, history
   eviction, slot replacement and count0 revoke saved authority irreversibly.
   Existing physical clear confirmation remains; only main endpoints retain OFF
@@ -287,7 +322,8 @@ are recorded in Section19.0; the completed working specifications are removed.
   public clearing only: count0 still clears inference, not manually held lighting.
   No hold changes belief, selected paths, count, evidence, prediction or learning,
   or emits an inference arrival. Existing brightness/sleep/safety consumers remain
-  authoritative for actual devices; manual device controls are not intercepted.
+  authoritative for actual devices; manual device controls are not intercepted
+  except the separately configured certified OFF input in PUBLIC004 below.
 - **REQ-VISIT-003:** OFF/unknown/unavailable never release enabled Visitors holds.
   Disabling retains held zones for exactly30 seconds, then explicitly publishes
   normal control without requiring another input edge. Repeated toggle calls do
@@ -308,9 +344,52 @@ are recorded in Section19.0; the completed working specifications are removed.
   and permit idempotent save retry without renewing grace. Panel diagnostics
   remain inference-only; holds never represent additional inferred occupants.
 
+### Approved Manual OFF Lighting Policy - 2026-11-07
+
+The user requires the existing zone active binary sensor as the sole automation
+control. Manual OFF may make it OFF without removing internally detected
+occupancy. These requirements are implemented and locally validated, not deployed.
+Real Upstairs Scene001 enablement is blocked until OFF direction and
+actual device settings are certified; the retained replay declares that policy
+input explicitly without claiming hardware certification.
+
+- **REQ-PUBLIC-008:** Optional per-zone `manual_off_entity` names a unique,
+  direction-certified OFF EventEntity. Accept only `KeyPressed` with a valid
+  strictly advancing UTC occurrence no later than receipt. Intercept configured
+  OFF-source deliveries before occupancy normalization; they never mint positive
+  occupancy. Absent configuration is inert. Public active becomes `(normal active
+  OR Visitors hold) AND NOT manual_off_suppressed`; Home Active uses the same
+  projection. Existing one-binary-sensor automations remain unchanged. Native
+  configured-zone attributes expose suppression and command occurrence, while
+  probability, normal phase, policy events, count, evidence, paths, prediction,
+  learning and Visitors holds remain inference-only and unchanged.
+- **REQ-POLICY-016:** Recovery requires a fresh accepted noninteraction known-ON
+  physical generation different from the pre-input generation, whose occurrence
+  equals the input, is later than the command, and is at/after a three-second
+  minimum measured from successful matching public zone OFF publication. Timers,
+  aliases, repeated ON, bootstrap, stale inputs and unrelated motion cannot
+  recover. Normal inactive inference still needs its independent authorization.
+  Recover at committed prepublication, including subscriber failure, without
+  synthetic inference release/arrival. Null deadline forbids recovery. The zone
+  sensor acknowledges only its exact successfully written OFF command; newer
+  already-OFF commands force distinct attribute writes. Entity attachment and
+  quiet periodic retry must publish restored/failed null-deadline commands.
+  Reentrant/stale acknowledgments, repeated writes and restart never renew an
+  initialized deadline.
+- **REQ-STATE-015:** Persist independently versioned per-zone source identity,
+  latest command occurrence, suppression Boolean and optional absolute UTC
+  recovery deadline. Retain the command frontier after recovery for deduplication.
+  Strict atomic restore prunes removed/changed sources; malformed manual data
+  resets independently with warning. Valid manual state survives rejected
+  inference. Coalesced and final-stop saves follow existing runtime persistence;
+  save/write failures preserve committed state for retry. Missing/default state
+  is omitted exactly, and manual configuration does not affect inference's map
+  fingerprint. Existing Visitors storage and grace remain independent.
+
 ### Current engine and retained component scope (qualification boundaries)
 
-PATH001–008, PATH-STATE001–002, HEALTH001–004, POLICY014, PRED008–009 and STATE013 govern the
+PATH001–011, PATH-STATE001–002, HEALTH001–004, POLICY014–016, PUBLIC008,
+PRED008–009 and STATE013–015 govern the
 selected-path engine wherever older component clauses differ. Selected slots are
 not anonymous count supports; selected coverage is not a token lease; diagnostic
 warnings are not physical episode faults. The detailed token, support, count-conflict,
@@ -1586,6 +1665,12 @@ activation was authorized by observed evidence or a mature prediction.
   authorization reason, and policy reason. It is disabled by default.
 - `home_active` is true when any zone is active and is an aggregate only.
 
+PUBLIC008/POLICY016's optional certified manual-OFF policy suppresses this shared
+projection independently of inference and Visitors. Native OFF/recovery writes
+do not fabricate the optional inference arrival/release events. Only a fresh
+qualifying detection after acknowledged publication+3seconds can recover;
+expiry alone does not turn the output ON. See the approved manual policy above.
+
 - **REQ-PUBLIC-001:** Public edges are emitted once, in deterministic event-time
   order, with reason, belief, threshold, profile, evidence references, and
   evidence-acquired or prediction-authorized provenance.
@@ -2532,7 +2617,70 @@ references remain in [Section 19.5](#deferred-operational-obligations) and
 
 <a id="current-local-conformance"></a>
 
-### 19.0 Current local conformance - 2026-11-03
+### 19.0 Current local conformance - 2026-11-07
+
+**PASS, local implementation only.** PATH011/HEALTH001 preserve verification
+from existing exact qualified unresolved known-ON residency after selected
+history retires. Selection prefers an unprotected compatible slot without
+splitting paths, adding origins or renewing neighboring movement authority.
+STATE014 uses occupancy-evidence semantics3, retaining Store7/v4/selected v2.
+PUBLIC008/POLICY016/STATE015 add optional certified manual-OFF interception,
+actual command-specific successful OFF-write acknowledgment and independently
+persisted suppression. Normal inference and Visitors holds are unchanged.
+
+The sourced [Guest regression](tests/incidents/test_inc_2026_11_07_1926z_guest_occupancy_verification_lost.py)
+retains the31-node loaded graph,63 boundary groups,68 callbacks and count2.
+It failed solely the public timeout assertion before repair (1failed1.18s),
+then immediately passed (1passed1.22s): exactly one ON19:26:07.306142Z, no OFF,
+and no active Guest assertion_timeout after19:41:57. The original public active
+never went OFF; qualified occupancy lost path representation/verification.
+The separate [bathroom regression](tests/incidents/test_inc_2026_11_07_1902z_manual_off_prevents_motion_recovery.py)
+failed public OFF before repair (1failed0.15s), immediately passed (1passed0.41s),
+and passes the final exact run (1passed0.44s). Preserve recorded motion/press
+times, while explicitly labeling prior hallway qualification and certified
+OFF direction as synthetic boundaries, not historical latent state or actuation.
+Internal occupancy remains active through public OFF19:07:13.818Z; timers alone
+stay OFF and new motion19:54:00.413281Z produces the next public ON.
+
+| Executed Gate | Completed Result |
+| --- | --- |
+| Explicit full `test_inc_` corpus |89 passed,37.73s; no failure/error/skip |
+| Full `.venv/bin/pytest -q` |3531 passed,222.52s; XML confirms3531 cases, zero failure/error/skip |
+| Fresh whole-package statement/branch coverage |100%/100%,8495 statements/3292 branches; zero missing/partial; no exclusions added |
+| All `npm run test:frontend` cases |308 passed,3351.926026ms; zero cancellation/failure/skip |
+| Repository Ruff / normal-config strict mypy |Pass;184 files checked by mypy |
+| `npm run check:frontend` |TypeScript and source/shipped-build freshness pass; unchanged346980-byte panels/7280-byte helpers |
+| Standalone100-event benchmark |Pass;11 positive workloads100/100, worst p99/max2.899332/3.041630ms; rejected100/100 with zero ON, p99/max2.495186/2.820803ms; all sample/correctness/fanout/timer gates pass |
+| Independent final read-only source review |No concrete defect in resident/health separation, publication/recovery, persistence or YAML extension preservation |
+
+The first full run retained3525 passes/4 failures and99.97% coverage. Named
+synthetic qualifications, not frozen incident oracles, were reconciled:
+[presence/dwell checks](tests/test_presence_gated_departure.py) retain the
+603-second warning in a genuine resolved-residency departure inverse; the
+record-free0.1-probability dwell snapshot updates only its matching health
+frontier, preserving original16-second loss/full dwell/grants. The
+[count-slot check](tests/test_zone_model_count.py) retains all six inputs and
+counts, now preferring qualified target over unprotected AM for N=2; N=1 is
+unchanged. Both modules pass137 cases. The second full run passed3531 but
+99.98% coverage still blocked completion; real guard-specific map negatives and
+removal of an unreachable interaction-ON recovery branch close those gaps.
+The final fresh100% run above, not a coverage union, is authoritative.
+
+Evidence comes from approved read-only Homelab tmp/bathrooms-20261107/ and
+repository tmp/inc_20261107_* XML/log/coverage/performance artifacts. Exactly
+three hardening passes and independent preimplementation/final reviews precede
+closure; both permanent incident files remain and the completed November7
+working spec is removed after reconciliation. No old incident oracle, threshold,
+coverage gate, automation, frontend source or shipped asset changed here.
+Read-only diagnostics confirm the earlier reciprocal Foyer/Guest graph is loaded,
+superseding its historical pending-load note below, without claiming package
+byte identity. New backend deployment is separate: preserve matching config and
+original inference/learning backups; old semantic fingerprints reject cold.
+Real Upstairs Scene001 OFF direction/current settings remain uncertified, so
+`manual_off_entity` is not enabled in the live map. No HA mutation, restart,
+hardware change, deployment, staging or commit occurred in this task.
+
+#### Historical November3/4 Configuration Qualification
 
 **Incident reported November2 local / November3 UTC, resolved by configuration
 November4:** the

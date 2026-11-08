@@ -137,6 +137,26 @@ class ZoneActiveSensor(RuntimeBinarySensor):
         self._attr_name = f"{zone.replace('_', ' ').title()} Active"
         self._attr_unique_id = f"{entry_id}_{zone}_active"
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        manual = getattr(self.runtime, "manual_off", None)
+        state = None if manual is None else manual.state_for_zone(self.zone)
+        if state is not None and state.suppressed and state.recovery_after is None:
+            self._handle_update()
+
+    @callback
+    def _handle_update(self) -> None:
+        manual = getattr(self.runtime, "manual_off", None)
+        state = None if manual is None else manual.state_for_zone(self.zone)
+        if state is not None and state.suppressed and state.recovery_after is None:
+            self._published_signature = None
+        super()._handle_update()
+        if (
+            state is not None and state.suppressed and not self.is_on
+            and self._published_signature == self._state_signature()
+        ):
+            self.runtime.acknowledge_manual_off(self.zone, state.command_at)
+
     @property
     def is_on(self) -> bool:
         return runtime_automation_summary(self.runtime).zones[self.zone].keep_on
@@ -153,6 +173,10 @@ class ZoneActiveSensor(RuntimeBinarySensor):
                 "visitors_hold" if visitors.enabled else "visitors_exit_grace"
             )
             reason = visitor_reason
+        manual = getattr(self.runtime, "manual_off", None)
+        manual_state = None if manual is None else manual.state_for_zone(self.zone)
+        if manual_state is not None and manual_state.suppressed:
+            reason = "manual_off_suppressed"
         decisions = tuple(
             row
             for row in self.runtime.confidence.policy_decisions
@@ -165,7 +189,7 @@ class ZoneActiveSensor(RuntimeBinarySensor):
         )
         latest_decision = decisions[-1] if decisions else None
         latest_authorization = authorizations[-1] if authorizations else None
-        return {
+        attributes: dict[str, object] = {
             "reason": reason,
             "visitors_override": visitor_reason,
             "normal_policy_active": bool(policy is not None and policy.active),
@@ -195,6 +219,17 @@ class ZoneActiveSensor(RuntimeBinarySensor):
             ),
             "explanation": reason,
         }
+        if manual is not None and manual.configured(self.zone):
+            attributes.update({
+                "manual_off_suppressed": bool(
+                    manual_state is not None and manual_state.suppressed
+                ),
+                "manual_off_at": (
+                    None if manual_state is None
+                    else manual_state.command_at.isoformat()
+                ),
+            })
+        return attributes
 
 
 class ZoneDiagnosticEntryPathSensor(RuntimeBinarySensor):

@@ -357,6 +357,7 @@ class ZoneModelEngine:
         self._path_health.observe(
             self._episodes.states, at, self._selected_paths.covered_nodes,
             bootstrap=True,
+            resident_nodes=self._qualified_resident_nodes(),
         )
         self._advance_components(at)
         self._frontier.clear(at)
@@ -418,6 +419,7 @@ class ZoneModelEngine:
         self._path_health.observe(
             self._episodes.states, at, self._selected_paths.covered_nodes,
             bootstrap=True,
+            resident_nodes=self._qualified_resident_nodes(),
         )
         self._coverage_changed(before, at)
         self._reconcile_physical_holds(at)
@@ -723,6 +725,7 @@ class ZoneModelEngine:
         )
         self._path_health.observe(
             self._episodes.states, event.event_at, self._selected_paths.covered_nodes,
+            resident_nodes=self._qualified_resident_nodes(),
         )
         for node_id in sorted(unsupported_targets):
             self._path_health.record_unsupported_jump(
@@ -1004,8 +1007,10 @@ class ZoneModelEngine:
         for frontier, grouped in groupby(effects, key=lambda effect: effect.at):
             group = tuple(grouped)
             covered_before = self._selected_paths.covered_zones
-            self._advance_components(frontier, reconcile=False)
             projected = self._episode_states_at(before, frontier)
+            self._advance_components(
+                frontier, reconcile=False, episode_states=projected,
+            )
             states = {state.node_id: state for state in projected}
             for effect in group:
                 self._apply_effect(
@@ -1066,6 +1071,7 @@ class ZoneModelEngine:
             covered_before = self._selected_paths.covered_zones
             selected = self._selected_paths.observe(
                 effect, state, self._episodes.states, before=selected_before,
+                resident_nodes=self._qualified_resident_nodes(selected_before),
             )
             if selected is not None:
                 # The selected target and its consumed origin must not leave
@@ -1098,7 +1104,10 @@ class ZoneModelEngine:
             )
             if authorization.authorized:
                 covered_before = self._selected_paths.covered_zones
-                self._selected_paths.adopt(effect, state, authorization)
+                self._selected_paths.adopt(
+                    effect, state, authorization,
+                    resident_nodes=self._qualified_resident_nodes(),
+                )
                 self._coverage_changed(covered_before, effect.at)
                 filter_.restore_path(effect.at)
                 filter_.apply_arrival_transition(effect.episode_id, effect.at)
@@ -1501,6 +1510,7 @@ class ZoneModelEngine:
     def _advance_components(
         self, at: datetime, *, advance_supports: bool = True,
         reconcile: bool = True,
+        episode_states: tuple[EpisodeState, ...] | None = None,
     ) -> None:
         for filter_ in self._filters.values():
             filter_.advance(at)
@@ -1512,7 +1522,7 @@ class ZoneModelEngine:
         ):
             self._reconcile_selected(at)
         else:
-            self._advance_health(at)
+            self._advance_health(at, episode_states)
         self._frontier.advance(at)
         if advance_supports:
             self._advance_supports(at)
@@ -1527,11 +1537,49 @@ class ZoneModelEngine:
             for state in states
         )
 
-    def _advance_health(self, at: datetime) -> None:
+    def _qualified_resident_nodes(
+        self, states: tuple[EpisodeState, ...] | None = None,
+        *, beliefs: tuple[ZoneBeliefState, ...] | None = None,
+        count: int | None = None,
+    ) -> frozenset[str]:
+        if (self._count.state.expected_count if count is None else count) <= 0:
+            return frozenset()
+        basis = self._episodes.states if states is None else states
+        episodes = {state.node_id: state for state in basis}
+        stay_nodes = {
+            node.node_id for node in self._nodes
+            if not node.interaction_aliases
+            and SHARED_PROFILES[node.profile_name].role == "stay"
+        }
+        current = (
+            tuple(filter_.state for filter_ in self._filters.values())
+            if beliefs is None else beliefs
+        )
+        residents: set[str] = set()
+        for belief in current:
+            record = belief.occupancy_evidence
+            if record is None or record.resolved_at is not None:
+                continue
+            state = episodes.get(record.latest.node_id)
+            if (
+                state is not None and state.node_id in stay_nodes and state.known_on
+                and state.zone == belief.zone
+                and state.episode_id == record.latest.episode_id
+                and state.started_at == record.latest.at
+                and record.admission_probability
+                >= POLICY_CALIBRATIONS[belief.profile_name].on_threshold
+            ):
+                residents.add(state.node_id)
+        return frozenset(residents)
+
+    def _advance_health(
+        self, at: datetime, states: tuple[EpisodeState, ...] | None = None,
+    ) -> None:
         self._reliability_warning_occurrences = {
             (item.node_id, item.reason): item
             for item in self._path_health.advance(
                 at, self._selected_paths.covered_nodes,
+                resident_nodes=self._qualified_resident_nodes(states),
             )
         }
 
@@ -1588,12 +1636,12 @@ class ZoneModelEngine:
                     at, belief, belief, local_state=None, local_effect=None,
                     authorization=None, retained_endpoint_hold=False,
                 )
-        self._advance_health(at)
+        self._advance_health(at, states)
 
     def _reconcile_selected(
         self, at: datetime, states: tuple[EpisodeState, ...] | None = None,
     ) -> None:
-        self._advance_health(at)
+        self._advance_health(at, states)
         before = self._selected_paths.covered_zones
         self._selected_paths.reconcile(
             self._episodes.states if states is None else states, at,
@@ -2272,6 +2320,10 @@ class ZoneModelEngine:
             for item in snapshot.reliability_warning_occurrences
         ):
             raise ValueError("Covered node cannot retain an active unsupported jump")
+        residents = self._qualified_resident_nodes(
+            snapshot.episode_states, beliefs=snapshot.belief_states,
+            count=snapshot.count_state.expected_count,
+        )
         for health in snapshot.path_health:
             aliases = tuple(value for _, value in episodes[health.node_id].alias_states)
             phase = (
@@ -2280,7 +2332,8 @@ class ZoneModelEngine:
             )
             if health.phase != phase or (
                 (phase == "on"
-                 and health.node_id not in self._selected_paths.covered_nodes)
+                 and health.node_id not in self._selected_paths.covered_nodes
+                 and health.node_id not in residents)
                 != (health.unsupported_started_at is not None)
             ):
                 raise ValueError(

@@ -460,6 +460,9 @@ def test_low_belief_hold_starts_full_dwell_at_loss_and_callbacks_keep_frontier(
             state, log_odds=probability_to_log_odds(0.1), occupancy_evidence=None,
         )
         if state.zone == "c" else state for state in snapshot.belief_states
+    ), path_health=tuple(
+        replace(state, unsupported_started_at=at(3))
+        if state.node_id == "c" else state for state in snapshot.path_health
     ))
     # STATE001/PRED008: scalar calibration does not erase independent grants.
     prediction_state = engine.prediction_manager.serialize()
@@ -495,6 +498,26 @@ def test_retired_held_sensor_health_is_independent_of_supported_sensor(
 ) -> None:
     predictive_map = gate_map()
     engine = retired(predictive_map, count)
+    engine.advance(at(602))
+    assert not any(row.node_id == "c" for row
+                   in engine.snapshot.reliability_warning_occurrences)
+    engine.advance(at(603))
+    assert not any(row.node_id == "c" for row
+                   in engine.snapshot.reliability_warning_occurrences)
+    evidence = belief(engine).occupancy_evidence
+    assert evidence is not None and evidence.resolved_at is None
+    assert policy(engine).active and belief(engine).physical_hold
+    assert not any(row.node_id == "x" for row
+                   in engine.snapshot.reliability_warning_occurrences)
+    roundtrip(engine, predictive_map)
+
+
+@pytest.mark.parametrize("count", (1, 2))
+def test_resolved_residency_keeps_retired_sensor_timeout(count: int) -> None:
+    predictive_map = gate_map()
+    engine = retired(predictive_map, count, departure=True)
+    evidence = belief(engine).occupancy_evidence
+    assert evidence is not None and evidence.resolved_at == at(3)
     engine.advance(at(602))
     assert not any(row.node_id == "c" for row
                    in engine.snapshot.reliability_warning_occurrences)

@@ -2,11 +2,11 @@
 
 ## Unreleased
 
-The local implementation remains version `0.2.6`. November2 final validation
-passes:3440 Python tests,100% statement/branch coverage,
-separate85 incident,113 scenario and308 frontend cases. Existing tests remain.
+The local implementation remains version `0.2.6`. November7 final validation
+passes:3531 Python tests,100% statement/branch coverage (8495/3292),
+separate89 incident and308 frontend cases. Frozen incident oracles remain.
 Static/build/freshness, independent review and standalone100-event performance
-gates pass; worst positive/rejected p99 is3.267/2.482ms
+gates pass; worst positive/rejected p99 is2.899/2.495ms
 under the unchanged5ms limit.
 This is not a published release,
 deployment or physical-light verification. [SPECIFICATION.md](SPECIFICATION.md) owns current behavior and
@@ -14,6 +14,13 @@ deployment or physical-light verification. [SPECIFICATION.md](SPECIFICATION.md) 
 entries below describe earlier releases and may contain superseded behavior.
 
 ### Added
+
+- Optional certified `manual_off_entity`: suppress the existing public zone active
+	state without changing inference, including when Visitors holds it. Require
+	successful command-specific OFF publication plus3seconds and a later fresh
+	detection to recover; never timer-only ON. Persist/reset manual state independently
+	and retry failed writes without renewing deadlines. Real Scene001 enablement
+	remains blocked pending OFF-direction certification; automations stay unchanged.
 
 - Native **Visitors** toggle: mapped local motion/presence activates the existing
 	per-zone output without predictive path gating and holds it until disabled.
@@ -35,11 +42,11 @@ entries below describe earlier releases and may contain superseded behavior.
 	occupant has settled (head OFF/past trust) or paces between two nodes. Fixes
 	the November4 master bathroom held ON at5% for hours. Stale, provisional or
 	empty slots, shared endpoints and unavailable heads still cannot prove absence;
-	no timeout is added. Bumps `occupancy_evidence_version` to2: version-1
-	inference rejects before decoding and cold-reconstructs, and strict-only
-	builds reject the new checkpoints.
+	no timeout is added. November4 introduced occupancy-evidence semantics2;
+	November7 qualified verification supersedes it with semantics3. Older
+	fingerprints reject before decoding and cold-reconstruct.
 - Require strict occupancy admission/latest/resolution records and fingerprint
-	version1, with monotonic physical generations and atomic restore rejection.
+	current semantics3, with monotonic physical generations and atomic restore rejection.
 	Keep selected-path v2 and historical readers; preserve configuration and old
 	inference/learning backups, without automatically importing old learning.
 - Preserve bounded, still-supported selected overlap tips as up to three witnessed
@@ -72,6 +79,12 @@ entries below describe earlier releases and may contain superseded behavior.
 	schema-6/v2 seed import remains separate and conservative.
 
 ### Fixed
+
+- Keep exact qualified unresolved known-ON residency verified after its selected
+	movement history retires. Prefer unprotected compatible slots within existing
+	priority classes; never add a slot/origin, split history or renew movement trust.
+	The separately retained November7 Guest and bathroom scenarios prove their
+	diagnosed red-to-green public outcomes; no existing incident expectation changes.
 
 - Prevent living-room activity from turning OFF after unrelated movement retires
 	its saved branch while occupancy remains unresolved. Retain the194-input

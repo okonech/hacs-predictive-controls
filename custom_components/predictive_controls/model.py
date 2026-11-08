@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -45,6 +46,7 @@ class ZoneConfig:
     zone_id: str
     role: str | None = None
     occupancy_behavior: str | None = None
+    manual_off_entity: str | None = None
 
     @classmethod
     def from_mapping(cls, zone_id: str, raw: Any) -> ZoneConfig:
@@ -63,10 +65,19 @@ class ZoneConfig:
                     f"Zone {zone_id!r} occupancy_behavior must be one of: {joined}"
                 )
 
+        manual_off_entity = raw.get("manual_off_entity")
+        if manual_off_entity is not None and (
+            not isinstance(manual_off_entity, str)
+            or re.fullmatch(r"event\.[a-z0-9_]+", manual_off_entity) is None
+        ):
+            raise PredictiveMapError(
+                f"Zone {zone_id!r} manual_off_entity must be an event entity"
+            )
         return cls(
             zone_id=zone_id,
             role=role,
             occupancy_behavior=occupancy_behavior,
+            manual_off_entity=manual_off_entity,
         )
 
 
@@ -328,6 +339,29 @@ class PredictiveMap:
             entity_id = sorted(duplicate_bindings)[0]
             raise PredictiveMapError(f"Entity binding must be unique: {entity_id}")
 
+        manual_sources: set[str] = set()
+        for zone, config in zone_configs.items():
+            manual_source = config.manual_off_entity
+            if manual_source is None:
+                continue
+            if not any(node.occupancy_zone == zone for node in nodes.values()):
+                raise PredictiveMapError(
+                    f"Manual OFF zone must have a physical node: {zone}"
+                )
+            if manual_source in manual_sources:
+                raise PredictiveMapError(
+                    f"Manual OFF source must be unique: {manual_source}"
+                )
+            manual_sources.add(manual_source)
+            manual_owner = binding_owners.get(manual_source)
+            if manual_owner is not None and (
+                nodes[manual_owner[0]].occupancy_zone != zone
+                or not is_interaction_signal_type(manual_owner[1])
+            ):
+                raise PredictiveMapError(
+                    "Manual OFF source must belong to its zone's interaction: "
+                    f"{manual_source}"
+                )
         return cls(nodes=nodes, zone_configs=zone_configs)
 
     def node_for_entity(self, entity_id: str) -> str | None:

@@ -483,6 +483,7 @@ class RuntimeReplay:
         self, entity_id: str, state: str, at: datetime,
         *, processing_at: datetime | None = None,
         retained_input: SensorInput | None = None,
+        attributes: dict[str, object] | None = None,
     ) -> PublishedState:
         at = _utc(at)
         received = at if processing_at is None else _utc(processing_at)
@@ -491,6 +492,8 @@ class RuntimeReplay:
         self.advance(received)
         old = self.hass.values.get(entity_id)
         new = SimpleNamespace(state=state)
+        if attributes is not None:
+            new.attributes = attributes
         event = SimpleNamespace(
             time_fired=at,
             data={"entity_id": entity_id, "old_state": old, "new_state": new},

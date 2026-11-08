@@ -101,9 +101,12 @@ class Scene:
 
     def send(
         self, node: str, seconds: float, kind: str = "positive",
+        *, resident_nodes: frozenset[str] = frozenset(),
     ) -> TraversalAuthorization | None:
         effect, state = self.fact(node, seconds, kind)
-        return self.reducer.observe(effect, state, self.current)
+        return self.reducer.observe(
+            effect, state, self.current, resident_nodes=resident_nodes,
+        )
 
     def clear(self, node: str, seconds: float, status: str = "clear") -> None:
         self.states[node] = replace(
@@ -134,6 +137,73 @@ def wire(reducer: SelectedPaths) -> tuple[list[Any], list[Any]]:
         [asdict(s) for s in reducer.sources],
     ], default=lambda value: value.isoformat()))
     return raw[0], raw[1]
+
+
+@pytest.mark.parametrize("protected,source", (
+    (frozenset(), "z"), (frozenset({"z"}), "c"), (frozenset({"c", "z"}), "z"),
+))
+def test_resident_preference_only_ranks_compatible_paths_without_new_slots(
+    protected: frozenset[str], source: str,
+) -> None:
+    scene = Scene(predictive_map=graph((
+        ("a", "b"), ("b", "c"), ("x", "y"), ("y", "z"),
+        ("c", "t"), ("z", "t"),
+    )))
+    for seconds, node in enumerate(("a", "b", "c", "x", "y", "z")):
+        scene.send(node, seconds)
+    authorization = scene.send("t", 6, resident_nodes=protected)
+    assert authorization is not None
+    assert authorization.path_node_ids[-2:] == (source, "t")
+    assert len(scene.located) == 2
+    assert sum(path.endpoint.node_id == "t" for path in scene.located) == 1
+
+
+def test_resident_preference_preserves_existing_incoming_priority() -> None:
+    model = graph((
+        ("a", "b"), ("b", "c"), ("x", "y"), ("y", "z"),
+        ("c", "t"), ("z", "t"),
+    ))
+    model.nodes["t"] = replace(model.nodes["t"], zone="c")
+    scene = Scene(predictive_map=model)
+    for seconds, node in enumerate(("a", "b", "c", "x", "y", "z")):
+        scene.send(node, seconds)
+    authorization = scene.send("t", 6, resident_nodes=frozenset({"z"}))
+    assert authorization is not None
+    assert authorization.path_node_ids[-2:] == ("z", "t")
+
+
+@pytest.mark.parametrize("adoption", (False, True))
+def test_resident_preference_protects_independent_installation(adoption: bool) -> None:
+    scene = Scene(predictive_map=graph((
+        ("a", "b"), ("b", "c"), ("x", "y"), ("y", "z"), ("r", "s"),
+    )))
+    for seconds, node in enumerate(("a", "b", "c", "x", "y", "z")):
+        scene.send(node, seconds)
+    protected = frozenset({"c"})
+    if adoption:
+        effect, state = scene.fact("r", 6)
+        assert scene.reducer.observe(effect, state, scene.current) is None
+        scene.reducer.adopt(effect, state, TraversalAuthorization(
+            "r", "r", effect.episode_id, at(6), True, "adjacent",
+            track_confidence="provisional", path_node_ids=("r",),
+            provenance_kind="adjacent",
+        ), resident_nodes=protected)
+    else:
+        scene.send("r", 6)
+        scene.send("s", 7, resident_nodes=protected)
+    assert len(scene.located) == 2
+    assert any(path.endpoint.node_id == "c" for path in scene.located)
+    assert not any(path.endpoint.node_id == "z" for path in scene.located)
+
+
+def test_resident_preference_does_not_change_count_reduction() -> None:
+    scene = Scene(predictive_map=graph((
+        ("a", "b"), ("b", "c"), ("x", "y"), ("y", "z"),
+    )))
+    for seconds, node in enumerate(("a", "b", "c", "x", "y", "z")):
+        scene.send(node, seconds, resident_nodes=frozenset({"c"}))
+    scene.reducer.set_count(1, at(8))
+    assert len(scene.located) == 1 and scene.located[0].endpoint.node_id == "z"
 
 
 @pytest.mark.parametrize("count", (0, 1, 2))

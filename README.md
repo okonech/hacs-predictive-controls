@@ -29,6 +29,11 @@ follow after all protections end. Count zero clears normal retention immediately
 Without either proof a room can remain ON; there is no timeout, acquisition bonus
 or person identity.
 
+Exact qualified unresolved known-ON residency retains verification after movement
+history retirement, without granting new movement authority. Within existing
+selection classes, prefer unprotected compatible slots before displacing a
+qualified resident; this never creates extra slots or person assignments.
+
 Warnings are diagnostic, not occupancy or hardware-control gates. A missing,
 unobserved intermediate does not authorize a target: it can produce a distinct
 `unsupported_jump` warning, while later independent adjacent evidence remains valid.
@@ -49,14 +54,14 @@ now uses the approved Foyer/Guest map edge and passes; production behavior is
 unchanged by it. See
 [current conformance](SPECIFICATION.md#current-local-conformance).
 
-**Prior baseline validation, 2026-11-02: PASS.** **3,440 Python
-tests** pass with **100% statement and branch coverage** (8,293 statements/3,202
-branches), in **242.43 seconds**. Separate runs pass all **85 incident tests**,
-**113 scenario-marked tests**, and **308 frontend tests**. Existing cases remain;
-Ruff, mypy, strict TypeScript, build/freshness and independent review also pass.
+**Current local validation, 2026-11-07: PASS.** **3,531 Python tests** pass with
+**100% statement and branch coverage** (8,495 statements/3,292 branches), in
+**222.52 seconds**. Separate runs pass all **89 incident tests** and
+**308 frontend tests**. Ruff, strict mypy184 files, TypeScript, shipped build
+freshness and independent source review pass. No frozen incident oracle changed.
 
 The standalone100-event benchmark passes all qualification/timer gates: worst
-positive p99 **3.267ms**, rejected-jump p99 **2.482ms**, below the unchanged
+positive p99 **2.899ms**, rejected-jump p99 **2.495ms**, below the unchanged
 **5ms** limit. The default-off Visitors toggle adds a persisted manual lighting
 hold without changing inference or occupant limits. Its permanent
 [acceptance regression](tests/incidents/test_inc_2026_10_31_0000z_visitors_motion_hold.py)
@@ -73,7 +78,13 @@ not recovery after a false OFF. Qualified occupancy and revoked movement
 authority remain separate; strict restore and48 boundary controls cover release,
 rearming, count changes, trust expiry and malformed-state rejection.
 
-Completed living-room, Visitors and office/qualification plans are reconciled and removed; permanent
+The new [Guest verification regression](tests/incidents/test_inc_2026_11_07_1926z_guest_occupancy_verification_lost.py)
+preserves its31-node/68-input capture. The separate [manual-OFF recovery regression](tests/incidents/test_inc_2026_11_07_1902z_manual_off_prevents_motion_recovery.py)
+retains bathroom motion times and explicitly marks certified OFF direction as a
+synthetic policy boundary. Both proved their diagnosed failure before the fix.
+Real switch OFF-direction certification and backend deployment remain separate.
+
+Completed November7, living-room, Visitors and office/qualification plans are reconciled and removed; permanent
 regressions and unresolved external operational work remain. See
 [current conformance and evidence](SPECIFICATION.md#current-local-conformance)
 for exact results and historical failures. Matching backend/assets still need
@@ -88,7 +99,7 @@ verification is claimed.
   fingerprints, all v3 inference and v1 inference are rejected; a schema label
   or edited fingerprint cannot supply missing authority.
 - The warning calibration, selected overlap version2 and occupancy-evidence
-  version2 (November4 established proof) change that fingerprint. Deploying
+  version3 (November7 qualified residency) change that fingerprint. Deploying
   them rejects old full inference and cold-reconstructs from subsequent evidence;
   configuration is retained. Preserve original stored inference/learning backups:
   old-fingerprint learning is not automatically imported into cold inference.
@@ -146,6 +157,22 @@ to distinguish manual lighting holds from inferred occupancy.
 Toggle changes await storage; motion additions use the existing one-second
 coalesced save, so an abrupt crash can lose pending additions. Turn Visitors off
 before rolling back to a release without this feature.
+
+### Optional Manual OFF
+
+A zone may configure `manual_off_entity` with an EventEntity proven to represent
+manual OFF, not merely a generic button press or observed light OFF. Only valid
+advancing `KeyPressed` occurrences qualify. It suppresses the existing `active`
+binary sensor, including a Visitors hold, without changing occupancy confidence,
+paths, count, learning or inference events. Home Active uses the same projection.
+
+After the zone's successful OFF write, suppression lasts at least **3 seconds**
+and requires a later fresh physical detection to recover. Timers, duplicate ON,
+aliases and bootstrap levels cannot turn it back on. State persists independently
+through compatible restore; restart never renews an acknowledged deadline.
+Inspect `manual_off_suppressed` and `manual_off_at` on configured zones.
+Existing one-binary-sensor automations need no change. Real Upstairs Scene001
+is not configured by this task because its OFF direction remains uncertified.
 
 ### Panel and current paths
 

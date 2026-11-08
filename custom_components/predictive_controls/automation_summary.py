@@ -70,6 +70,7 @@ def runtime_automation_summary(runtime: Any) -> AutomationSummary:
         if item.authorized and item.reason == "boundary_authorized"
     }
     held = getattr(getattr(runtime, "visitors", None), "held_zones", ())
+    suppressed = getattr(getattr(runtime, "manual_off", None), "suppressed_zones", ())
     zones = {
         zone: _zone_state(
             zone,
@@ -79,6 +80,7 @@ def runtime_automation_summary(runtime: Any) -> AutomationSummary:
             zone in authorized,
             zone in boundary,
             zone in held,
+            zone in suppressed,
         )
         for zone in runtime.map.zones()
     }
@@ -118,6 +120,7 @@ def _zone_state(
     activation_plausible: bool,
     boundary_plausible: bool,
     visitors_hold: bool = False,
+    manual_off_suppressed: bool = False,
 ) -> ZoneAutomationState:
     status = _status(confidence)
     return ZoneAutomationState(
@@ -127,7 +130,8 @@ def _zone_state(
         probable_occupancy=status in PROBABLE_STATUSES,
         possible_occupancy=status in POSSIBLE_STATUSES,
         activation_plausible=activation_plausible,
-        keep_on=visitors_hold or bool(getattr(policy, "active", False)),
+        keep_on=(visitors_hold or bool(getattr(policy, "active", False)))
+        and not manual_off_suppressed,
         diagnostic_entry_path_plausible=boundary_plausible,
         prediction_probability=prediction_probability,
     )
