@@ -16,7 +16,10 @@ from typing import Any
 
 import pytest
 
-from custom_components.predictive_controls.model import PredictiveMap
+from custom_components.predictive_controls.model import (
+    PredictiveMap,
+    PredictiveMapError,
+)
 from custom_components.predictive_controls.zone_model import episodes as episode_module
 from custom_components.predictive_controls.zone_model import persistence as state_module
 from custom_components.predictive_controls.zone_model.engine import ZoneModelEngine
@@ -719,3 +722,314 @@ def test_equal_time_prediction_confirmation_history_roundtrips() -> None:
     roundtrip(predictive_map, engine)
     observe(engine, "t00", "on", 3)
     roundtrip(predictive_map, engine)
+
+
+def unique_graph(base: PredictiveMap | None = None) -> PredictiveMap:
+    base = graph() if base is None else base
+    return PredictiveMap({
+        node_id: replace(
+            node, role="transition_gate",
+            unique_forward_prediction=node_id == "c",
+        ) if node.occupancy_zone == "c" else node
+        for node_id, node in base.nodes.items()
+    })
+
+
+@pytest.mark.parametrize("count", (0, 1, 2))
+def test_unique_forward_public_edge_does_not_change_physical_inference(
+    count: int,
+) -> None:
+    enabled_map = unique_graph()
+    disabled_map = PredictiveMap({
+        **enabled_map.nodes,
+        "c": replace(enabled_map.nodes["c"], unique_forward_prediction=False),
+    })
+    with RuntimeScenario(NOW) as scenario:
+        disabled = scenario.create(disabled_map, count)
+        enabled = scenario.create(enabled_map, count)
+        for second, node in enumerate(("a", "b", "c")):
+            for replay in (disabled, enabled):
+                replay.send(
+                    f"binary_sensor.{node}", "on", NOW + timedelta(seconds=second),
+                )
+        assert not disabled.view().active("t00")
+        assert enabled.view().active("t00") == (count > 0)
+        before, after = disabled.inference_snapshot(), enabled.inference_snapshot()
+        assert before.belief_states == after.belief_states
+        assert before.selected_paths == after.selected_paths
+        assert before.count_state == after.count_state
+        assert enabled.runtime.chain.counts == disabled.runtime.chain.counts
+        if count:
+            lease, = enabled.runtime.confidence._engine.prediction_manager.leases
+            assert lease.authorized and not lease.mature and lease.support == 0
+            assert lease.probability == pytest.approx(0.5)
+            assert enabled.attributes["t00"]["activation_provenance"] == (
+                "unique_forward_prediction"
+            )
+            assert enabled.edges_for("t00") == (
+                ActiveEdge(NOW + timedelta(seconds=2), "t00", True),
+            )
+
+
+@pytest.mark.parametrize("mode", (
+    "disabled", "ambiguous", "unavailable_competitor", "only_interaction",
+    "wrong_profile", "same_zone_suffix", "two_step", "unavailable_target",
+))
+def test_unique_forward_rejects_unsupported_or_ambiguous_routes(mode: str) -> None:
+    predictive_map = unique_graph(graph(
+        targets=2 if mode in {"ambiguous", "unavailable_competitor"} else 1,
+    ))
+    nodes = dict(predictive_map.nodes)
+    if mode == "disabled":
+        nodes["c"] = replace(nodes["c"], unique_forward_prediction=False)
+    elif mode == "wrong_profile":
+        nodes["c"] = replace(nodes["c"], role="room_occupancy")
+    elif mode == "only_interaction":
+        nodes["t00"] = replace(nodes["t00"], entities={"interaction": "event.t00"})
+    elif mode == "same_zone_suffix":
+        nodes["a"] = replace(nodes["a"], zone="b")
+    elif mode == "unavailable_target":
+        nodes["return_panel"] = replace(
+            nodes["b"], node_id="return_panel", zone="b",
+            entities={"interaction": "event.return_panel"},
+        )
+        nodes["c"] = replace(
+            nodes["c"], adjacent=(*nodes["c"].adjacent, "return_panel"),
+        )
+    engine = ZoneModelEngine(PredictiveMap(nodes), 2, NOW)
+    if mode in {"unavailable_competitor", "unavailable_target"}:
+        observe(engine, "t01" if mode == "unavailable_competitor" else "t00",
+                "unavailable", 0)
+    sequence = ("b", "c") if mode == "two_step" else ("a", "b", "c")
+    for second, node in enumerate(sequence):
+        observe(engine, node, "on", second)
+    assert not next(p for p in engine.snapshot.policy_states if p.zone == "t00").active
+    assert all(not lease.authorized for lease in engine.prediction_manager.leases)
+    roundtrip(PredictiveMap(nodes), engine)
+
+
+@pytest.mark.parametrize("first_target_unavailable", (False, True))
+def test_unique_forward_collapses_zone_duplicates_not_interaction_exits(
+    first_target_unavailable: bool,
+) -> None:
+    nodes = dict(unique_graph(graph(targets=2)).nodes)
+    nodes["t01"] = replace(nodes["t01"], zone="t00")
+    nodes["return_panel"] = replace(
+        nodes["b"], node_id="return_panel", zone="b",
+        entities={"interaction": "event.return_panel"},
+    )
+    nodes["other_panel"] = replace(
+        nodes["t00"], node_id="other_panel", zone="otherwise_unobserved",
+        entities={"interaction": "event.other_panel"},
+    )
+    nodes["same_zone"] = replace(
+        nodes["c"], node_id="same_zone", zone="c", unique_forward_prediction=False,
+        entities={"motion": "binary_sensor.same_zone"},
+    )
+    nodes["c"] = replace(
+        nodes["c"],
+        adjacent=(*nodes["c"].adjacent, "return_panel", "other_panel", "same_zone"),
+    )
+    predictive_map = PredictiveMap(nodes)
+    engine = ZoneModelEngine(predictive_map, 2, NOW)
+    if first_target_unavailable:
+        observe(engine, "t00", "unavailable", 0)
+    for second, node in enumerate(("a", "b", "c")):
+        observe(engine, node, "on", second)
+    lease, = engine.prediction_manager.leases
+    assert lease.target_node_id == ("t01" if first_target_unavailable else "t00")
+    assert lease.target_zone == "t00" and lease.support == 0 and not lease.mature
+    assert next(p for p in engine.snapshot.policy_states if p.zone == "t00").active
+    roundtrip(predictive_map, engine)
+
+
+@pytest.mark.parametrize("count", (1, 2))
+def test_unique_forward_restart_and_duplicate_do_not_renew_lease(count: int) -> None:
+    predictive_map, engine = prepared(
+        unique_graph(graph(peers=5)), count=count, support=0,
+    )
+    original = engine.snapshot.selected_prediction_grants
+    counts = engine.prediction_manager.chain.counts
+    observe(engine, "c", "on", 3)
+    for i in range(5):
+        observe(engine, f"p{i}", "on", 4 + i)
+        assert engine.snapshot.selected_prediction_grants == original
+        roundtrip(predictive_map, engine)
+    assert all(
+        visit.node_id != "c" for path in engine.snapshot.selected_paths
+        if path is not None for visit in path.visits
+    )
+    restored = roundtrip(predictive_map, engine)
+    for replay in (engine, restored):
+        replay.advance(NOW + timedelta(seconds=11, microseconds=999999))
+        assert next(p for p in replay.snapshot.policy_states if p.zone == "t00").active
+        replay.advance(NOW + timedelta(seconds=12))
+        assert not next(
+            p for p in replay.snapshot.policy_states if p.zone == "t00"
+        ).active
+        assert replay.snapshot.selected_prediction_grants == ()
+        assert replay.prediction_manager.leases == ()
+        assert replay.prediction_manager.chain.counts == counts
+
+
+@pytest.mark.parametrize("state", ("on", "off", "unavailable"))
+def test_unique_forward_alternate_target_node_cancels_zone_grant(state: str) -> None:
+    nodes = dict(unique_graph(graph(targets=2)).nodes)
+    nodes["t01"] = replace(nodes["t01"], zone="t00")
+    predictive_map, engine = prepared(PredictiveMap(nodes), support=0)
+    before: Any = serialize_target_state(predictive_map, engine)
+    grants = engine.snapshot.selected_prediction_grants
+    observe(engine, "t01", state, 3)
+    assert engine.snapshot.selected_prediction_grants == ()
+    assert engine.prediction_manager.leases == ()
+    assert next(p for p in engine.snapshot.policy_states if p.zone == "t00").active == (
+        state == "on"
+    )
+    roundtrip(predictive_map, engine)
+    delayed = TargetPredictionManager.restored(
+        predictive_map, before["prediction"],
+        NOW + timedelta(seconds=2),
+        grants=grants,
+    )
+    delayed.prepare(engine.snapshot.updated_at, 1, engine.snapshot.episode_states, ())
+    assert delayed.leases == ()
+    bad: Any = serialize_target_state(predictive_map, engine)
+    bad["snapshot"]["selected_prediction_grants"] = (
+        before["snapshot"]["selected_prediction_grants"]
+    )
+    bad["prediction"]["leases"] = before["prediction"]["leases"]
+    with pytest.raises(ValueError, match="contradictory target evidence"):
+        restore_target_state(predictive_map, bad, engine.snapshot.updated_at)
+
+
+@pytest.mark.parametrize("action", ("source", "target", "zero"))
+def test_unique_forward_public_cancellation_is_immediate(action: str) -> None:
+    with RuntimeScenario(NOW) as scenario:
+        live = scenario.create(unique_graph(), 2)
+        for second, node in enumerate(("a", "b", "c")):
+            live.send(f"binary_sensor.{node}", "on", NOW + timedelta(seconds=second))
+        if action == "zero":
+            live.send("sensor.replay_people", "0", NOW + timedelta(seconds=3))
+        else:
+            live.send(
+                f"binary_sensor.{'c' if action == 'source' else 't00'}",
+                "unavailable", NOW + timedelta(seconds=3),
+            )
+        assert live.edges_for("t00") == (
+            ActiveEdge(NOW + timedelta(seconds=2), "t00", True),
+            ActiveEdge(NOW + timedelta(seconds=3), "t00", False),
+        )
+        live.inference_snapshot()
+
+
+def test_unique_forward_basis_cannot_impersonate_mature_learned_authority() -> None:
+    predictive_map, engine = prepared(unique_graph(), support=20)
+    payload: Any = serialize_target_state(predictive_map, engine)
+    policy = next(p for p in payload["snapshot"]["policy_states"] if p["zone"] == "t00")
+    policy["activation_provenance"] = "unique_forward_prediction"
+    with pytest.raises(ValueError, match="matching mature lease"):
+        restore_target_state(predictive_map, payload, engine.snapshot.updated_at)
+
+
+def test_unique_forward_two_front_capacity_eviction_cannot_reactivate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "custom_components.predictive_controls.zone_model.prediction.LEASE_LIMIT", 1,
+    )
+    predictive_map = PredictiveMap({
+        f"{prefix}{node_id}": replace(
+            node, node_id=f"{prefix}{node_id}", zone=f"{prefix}{node.occupancy_zone}",
+            entities={"motion": f"binary_sensor.{prefix}{node_id}"},
+            adjacent=tuple(f"{prefix}{target}" for target in node.adjacent),
+        )
+        for prefix in ("x", "y")
+        for node_id, node in unique_graph().nodes.items()
+    })
+    with RuntimeScenario(NOW) as scenario:
+        live = scenario.create(predictive_map, 2)
+        for prefix, offset in (("x", 0), ("y", 3)):
+            for second, node in enumerate(("a", "b", "c"), offset):
+                live.send(
+                    f"binary_sensor.{prefix}{node}", "on",
+                    NOW + timedelta(seconds=second),
+                )
+            assert live.view().active(f"{prefix}t00")
+            live.inference_snapshot()
+        assert live.edges_for("xt00") == (
+            ActiveEdge(NOW + timedelta(seconds=2), "xt00", True),
+            ActiveEdge(NOW + timedelta(seconds=5), "xt00", False),
+        )
+        live.send("binary_sensor.xc", "on", NOW + timedelta(seconds=6))
+        assert not live.view().active("xt00")
+        assert live.view().active("yt00")
+        live.inference_snapshot()
+
+
+@pytest.mark.parametrize("mode", (
+    "disabled", "ambiguous", "token", "unknown_path", "two_node_suffix", "backtracking",
+))
+def test_unique_forward_restore_requires_static_independent_selected_proof(
+    mode: str,
+) -> None:
+    predictive_map, engine = prepared(unique_graph(), support=0)
+    payload: Any = engine.prediction_manager.serialize()
+    grants = engine.snapshot.selected_prediction_grants
+    if mode == "token":
+        payload["leases"][0]["authority_kind"] = "token"
+        grants = ()
+    elif mode in {"unknown_path", "two_node_suffix", "backtracking"}:
+        path = {
+            "unknown_path": ("missing", "b", "c"),
+            "two_node_suffix": ("b", "c"),
+            "backtracking": ("c", "b", "c"),
+        }[mode]
+        grants = (replace(grants[0], authorization=replace(
+            grants[0].authorization, path_node_ids=path,
+        )),)
+    else:
+        nodes = dict(unique_graph(graph(targets=2 if mode == "ambiguous" else 1)).nodes)
+        if mode == "disabled":
+            nodes["c"] = replace(nodes["c"], unique_forward_prediction=False)
+        predictive_map = PredictiveMap(nodes)
+        fresh = TargetPredictionManager(predictive_map).serialize()
+        payload["counts"], payload["deferred_counts"] = (
+            fresh["counts"], fresh["deferred_counts"],
+        )
+    with pytest.raises(ValueError, match="static selected proof"):
+        TargetPredictionManager.restored(
+            predictive_map, payload, engine.snapshot.updated_at, grants=grants,
+        )
+
+
+@pytest.mark.parametrize("value", (None, "true", 1, 0, [], {}))
+def test_unique_forward_map_opt_in_rejects_non_boolean(value: object) -> None:
+    with pytest.raises(PredictiveMapError, match="must be a boolean"):
+        PredictiveMap.from_mapping({"nodes": {
+            "a": {"unique_forward_prediction": value},
+        }})
+
+
+def test_unique_forward_fingerprint_rejects_old_state_and_changed_opt_in() -> None:
+    predictive_map, engine = prepared(unique_graph(), support=0)
+    payload = state_module._target_map_fingerprint_payload(predictive_map)
+    historical = state_module._target_map_fingerprint_payload(
+        predictive_map, pre_feature=True,
+    )
+    assert "unique_forward_prediction_nodes" not in historical
+    assert "unique_forward_prediction_version" not in historical
+    del payload["unique_forward_prediction_nodes"]
+    del payload["unique_forward_prediction_version"]
+    stored = serialize_target_state(predictive_map, engine)
+    stored["map_fingerprint"] = state_module._fingerprint(payload)
+    with pytest.raises(ValueError, match="fingerprint"):
+        restore_target_state(predictive_map, stored, engine.snapshot.updated_at)
+    disabled = PredictiveMap({
+        **predictive_map.nodes,
+        "c": replace(predictive_map.nodes["c"], unique_forward_prediction=False),
+    })
+    with pytest.raises(ValueError, match="fingerprint"):
+        restore_target_state(
+            disabled, serialize_target_state(predictive_map, engine),
+            engine.snapshot.updated_at,
+        )

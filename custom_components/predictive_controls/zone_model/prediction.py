@@ -7,7 +7,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 
 from ..markov import MARKOV_COUNT_LIMIT, MarkovChain
-from ..model import PredictiveMap
+from ..model import PredictiveMap, is_interaction_signal_type
+from .profiles import profile_assignment_for_node
 from .selected_paths import SelectedPath
 from .types import (
     PREDICTION_MATURITY_PROBABILITY,
@@ -24,6 +25,7 @@ LEASE_DURATION = timedelta(seconds=10)
 LEASE_LIMIT = 64
 MATURITY_PROBABILITY = PREDICTION_MATURITY_PROBABILITY
 MATURITY_SUPPORT = PREDICTION_MATURITY_SUPPORT
+UNIQUE_FORWARD_REASON = "unique-forward prediction"
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,17 @@ class PredictionLease:
     mature: bool
     reason: str
     authority_kind: str = "token"
+
+    @property
+    def authorized(self) -> bool:
+        return self.mature or self.reason == UNIQUE_FORWARD_REASON
+
+    @property
+    def activation_provenance(self) -> str:
+        return (
+            "unique_forward_prediction"
+            if self.reason == UNIQUE_FORWARD_REASON else "prediction"
+        )
 
 
 class TargetPredictionManager:
@@ -136,7 +149,7 @@ class TargetPredictionManager:
         # and immature leases remain diagnostic only.
         by_episode: dict[str, list[PredictionLease]] = {}
         for lease in created:
-            if lease.mature and self._key(lease) in self._leases:
+            if lease.authorized and self._key(lease) in self._leases:
                 by_episode.setdefault(lease.source_episode_id, []).append(lease)
         selected = [
             max(
@@ -302,6 +315,13 @@ class TargetPredictionManager:
                     raise ValueError("Prediction lease has no matching selected grant")
             elif grant is not None:
                 raise ValueError("Token lease cannot carry selected grant authority")
+            if lease.reason == UNIQUE_FORWARD_REASON and (
+                grant is None or lease.target_node_id not in
+                self._unique_forward_targets(grant.authorization)
+            ):
+                raise ValueError(
+                    "Unique-forward prediction has no static selected proof"
+                )
             restored[key] = lease
         if set(grant_by_key) != {
             key for key, lease in restored.items()
@@ -396,6 +416,12 @@ class TargetPredictionManager:
         )
         if not candidates:
             return ()
+        forward = self._unique_forward_targets(authorization) if selected else ()
+        unique_target = next(
+            (node_id for node_id in forward if node_id in candidates), None,
+        )
+        if unique_target is not None:
+            candidates = (unique_target,)
         raw = self.chain.probabilities(current_id)
         probabilities = {node_id: raw.get(node_id, 0.0) for node_id in candidates}
         created: list[PredictionLease] = []
@@ -418,7 +444,8 @@ class TargetPredictionManager:
                 authorization.authorized_at,
                 authorization.authorized_at + LEASE_DURATION,
                 mature,
-                "confirmed-track prediction",
+                UNIQUE_FORWARD_REASON if target_id == unique_target and not mature
+                else "confirmed-track prediction",
                 "selected_prediction_grant" if selected else "token",
             )
             self._leases[key] = lease
@@ -428,6 +455,37 @@ class TargetPredictionManager:
                 )
             created.append(lease)
         return tuple(created)
+
+    def _unique_forward_targets(
+        self, authorization: TraversalAuthorization,
+    ) -> tuple[str, ...]:
+        current = self._map.nodes[authorization.target_node_id]
+        path = authorization.path_node_ids
+        if (
+            not current.unique_forward_prediction
+            or profile_assignment_for_node(self._map, current.node_id).profile_name
+            != "transition_fast"
+            or len(path) != 3
+            or any(node_id not in self._map.nodes for node_id in path)
+        ):
+            return ()
+        zones = tuple(self._map.nodes[node_id].occupancy_zone for node_id in path)
+        if len(set(zones)) != 3:
+            return ()
+        candidates = tuple(
+            node_id for node_id in sorted(current.adjacent)
+            if self._map.nodes[node_id].occupancy_zone not in zones[-2:]
+            and not all(
+                is_interaction_signal_type(signal)
+                for signal in self._map.nodes[node_id].entities
+            )
+        )
+        target_zones = {
+            self._map.nodes[node_id].occupancy_zone for node_id in candidates
+        }
+        if len(target_zones) != 1:
+            return ()
+        return candidates
 
     def _execution_edge(
         self, authorization: TraversalAuthorization,
@@ -511,6 +569,17 @@ class TargetPredictionManager:
         observed_node_ids: frozenset[str] = frozenset(),
     ) -> None:
         states = {state.node_id: state for state in episode_states}
+        zone_frontiers: dict[str, datetime] = {}
+        for episode in episode_states:
+            if episode.last_event_at is not None:
+                zone_frontiers[episode.zone] = max(
+                    episode.last_event_at,
+                    zone_frontiers.get(episode.zone, episode.last_event_at),
+                )
+        observed_zones = {
+            state.zone for state in episode_states
+            if state.node_id in observed_node_ids
+        }
         self._remove({
             key
             for key, lease in self._leases.items()
@@ -518,6 +587,16 @@ class TargetPredictionManager:
             or ((state := states.get(lease.target_node_id)) is not None
                 and state.last_event_at is not None
                 and state.last_event_at > lease.created_at)
+            or (
+                lease.reason == UNIQUE_FORWARD_REASON
+                and (
+                    lease.target_zone in observed_zones
+                    or (
+                        (frontier := zone_frontiers.get(lease.target_zone)) is not None
+                        and frontier > lease.created_at
+                    )
+                )
+            )
         })
 
     def _cancel_on_source_health(
@@ -622,7 +701,7 @@ class TargetPredictionManager:
             )
             or lease.expires_at <= lease.created_at
             or lease.expires_at - lease.created_at != LEASE_DURATION
-            or lease.reason != "confirmed-track prediction"
+            or lease.reason not in {"confirmed-track prediction", UNIQUE_FORWARD_REASON}
             or lease.authority_kind not in {"token", "selected_prediction_grant"}
             or not all(
                 (

@@ -639,14 +639,14 @@ class ZonePolicy:
         ]
         | None = None,
     ) -> PolicyUpdate | None:
-        """Activate this zone through one mature nonrenewing prediction lease."""
+        """Activate this zone through one authorized nonrenewing prediction lease."""
 
         at = lease.created_at
         processing_at = at if processing_at is None else processing_at
         self._validate_time(at, processing_at)
         if (
             self._state.active
-            or not lease.mature
+            or not lease.authorized
             or lease.target_zone != self._state.zone
             or belief.zone != self._state.zone
             or belief.last_updated_at != at
@@ -674,7 +674,7 @@ class ZonePolicy:
             pending_release_since=None,
             refresh_dedup=self._pruned_dedup(at),
             phase="predicted",
-            activation_provenance="prediction",
+            activation_provenance=lease.activation_provenance,
             prediction_expires_at=lease.expires_at,
             prediction_source_episode_id=lease.source_episode_id,
             prediction_probability=lease.probability,

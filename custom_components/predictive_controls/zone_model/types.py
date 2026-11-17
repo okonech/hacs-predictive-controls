@@ -1369,18 +1369,24 @@ class ZonePolicyState:
         if self.phase == "predicted":
             if (
                 not self.active
-                or self.activation_provenance != "prediction"
+                or self.activation_provenance not in {
+                    "prediction", "unique_forward_prediction",
+                }
                 or any(value is None for value in prediction_fields)
                 or self.prediction_expires_at is None
                 or self.prediction_expires_at <= self.last_evaluated_at
                 or self.prediction_probability is None
                 or not (
-                    PREDICTION_MATURITY_PROBABILITY
+                    (PREDICTION_MATURITY_PROBABILITY
+                     if self.activation_provenance == "prediction" else 0.0)
                     <= self.prediction_probability
                     <= 1.0
                 )
                 or self.prediction_support is None
-                or self.prediction_support < PREDICTION_MATURITY_SUPPORT
+                or (
+                    self.activation_provenance == "prediction"
+                    and self.prediction_support < PREDICTION_MATURITY_SUPPORT
+                )
             ):
                 raise ValueError("Predicted policy state is inconsistent")
         elif any(value is not None for value in prediction_fields):

@@ -13,6 +13,7 @@ export interface MapNode {
     position?: Point;
     reliability?: number;
     route_prior_weight?: number;
+    unique_forward_prediction?: boolean;
 }
 export interface MapZone {
     [extension: string]: unknown;

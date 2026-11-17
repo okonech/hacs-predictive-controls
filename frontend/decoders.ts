@@ -78,6 +78,7 @@ export function decodeNode(value: unknown): MapNode {
     optional(r, 'position', point, v => node.position = v);
     optional(r, 'reliability', probability, v => node.reliability = v);
     optional(r, 'route_prior_weight', positive, v => node.route_prior_weight = v);
+    optional(r, 'unique_forward_prediction', bool, v => node.unique_forward_prediction = v);
     return node;
 }
 function decodeZone(value: unknown): MapZone {

@@ -1701,7 +1701,7 @@ class ZoneModelEngine:
                 at, self._filters[zone].state, processing_at=processing_at,
                 emit_event=emit_events,
                 force=force_missing and not any(
-                    lease.mature and lease.target_zone == zone
+                    lease.authorized and lease.target_zone == zone
                     and (
                         lease.source_episode_id
                         == policy.state.prediction_source_episode_id
@@ -1967,7 +1967,7 @@ class ZoneModelEngine:
                     state is None
                     and self._policies[zone].state.phase == "predicted"
                     and not any(
-                        lease.mature
+                        lease.authorized
                         and lease.target_zone == zone
                         and lease.source_episode_id
                         == self._policies[zone].state.prediction_source_episode_id
@@ -2694,7 +2694,7 @@ class ZoneModelEngine:
         self,
         manager: TargetPredictionManager,
     ) -> None:
-        """Bind every restored predicted policy to one mature current lease."""
+        """Bind every restored predicted policy to one authorized current lease."""
 
         leases = manager.leases
         counts = manager.chain.counts
@@ -2733,10 +2733,16 @@ class ZoneModelEngine:
                 or state.status in {"unavailable", "degraded"}
             ):
                 raise ValueError("Selected prediction lease source is invalid")
-            if (
-                target_state is not None
-                and target_state.last_event_at is not None
-                and target_state.last_event_at > lease.created_at
+            target_states = (
+                tuple(state for state in episodes.values()
+                      if state.zone == lease.target_zone)
+                if lease.activation_provenance == "unique_forward_prediction"
+                else (target_state,)
+            )
+            if any(
+                target is not None and target.last_event_at is not None
+                and target.last_event_at > lease.created_at
+                for target in target_states
             ):
                 raise ValueError(
                     "Prediction lease survived contradictory target evidence"
@@ -2772,7 +2778,8 @@ class ZoneModelEngine:
             matches = tuple(
                 lease
                 for lease in leases
-                if lease.mature
+                if lease.authorized
+                and lease.activation_provenance == policy.activation_provenance
                 and lease.target_zone == policy.zone
                 and lease.source_episode_id == policy.prediction_source_episode_id
                 and lease.expires_at == policy.prediction_expires_at

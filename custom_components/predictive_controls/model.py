@@ -97,6 +97,7 @@ class NodeConfig:
     role: str = "room_occupancy"
     occupancy_behavior: str | None = None
     review_required: bool = False
+    unique_forward_prediction: bool = False
 
     @classmethod
     def from_mapping(cls, node_id: str, raw: Any) -> NodeConfig:
@@ -219,6 +220,11 @@ class NodeConfig:
             raise PredictiveMapError(
                 f"Node {node_id!r} review_required must be a boolean"
             )
+        unique_forward_prediction = raw.get("unique_forward_prediction", False)
+        if not isinstance(unique_forward_prediction, bool):
+            raise PredictiveMapError(
+                f"Node {node_id!r} unique_forward_prediction must be a boolean"
+            )
 
         return cls(
             node_id=node_id,
@@ -233,6 +239,7 @@ class NodeConfig:
             role=role,
             occupancy_behavior=occupancy_behavior,
             review_required=review_required,
+            unique_forward_prediction=unique_forward_prediction,
         )
 
     @property

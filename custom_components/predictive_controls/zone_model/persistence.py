@@ -172,6 +172,11 @@ def _target_map_fingerprint_payload(
         payload["presence_gated_departure_version"] = 1
         payload["occupancy_evidence_version"] = 3
         payload["selected_prediction_execution_version"] = 1
+        payload["unique_forward_prediction_version"] = 1
+        payload["unique_forward_prediction_nodes"] = sorted(
+            node_id for node_id, node in predictive_map.nodes.items()
+            if node.unique_forward_prediction
+        )
         payload["unsupported_jump_diagnostics_version"] = 1
         payload["deferred_prediction_learning_version"] = 1
         payload["path_health_calibration"] = {

@@ -708,6 +708,8 @@ def test_handoff_fingerprint_discriminator_and_historical_recipes(
     old.pop("unsupported_jump_diagnostics_version")
     old.pop("deferred_prediction_learning_version")
     old.pop("occupancy_evidence_version")
+    old.pop("unique_forward_prediction_version")
+    old.pop("unique_forward_prediction_nodes")
     old_fingerprint = hashlib.sha256(
         json.dumps(old, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()

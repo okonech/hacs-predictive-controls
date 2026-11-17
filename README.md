@@ -48,21 +48,48 @@ Flapping warnings require **10 completed short ON→OFF cycles within a rolling
 the warning clears when fewer than ten remain. Aliases, duplicates and timers do
 not add cycles. This diagnostic-only rule replaces the former six-cycles/hour rule.
 
-**Guest-bedroom incident (resolved by configuration):** the
+**Optional unique-forward prelighting:** set `unique_forward_prediction: true`
+on a circulation node in map YAML to authorize its sole forward physical zone
+after a confirmed three-zone approach. The option defaults off. Return/current
+zones and interaction-only destinations do not count as onward choices; an
+unavailable alternative does not make an ambiguous graph unique. This uses the
+same public `active` entity and ten-second nonrenewing prediction lifetime, not
+the diagnostic next-zone sensor. Raw learned probability/support and maturity
+remain unchanged; topology authorization has distinct
+`unique_forward_prediction` provenance. See
+[REQ-PRED-010](SPECIFICATION.md#12-prediction-and-learning).
+
+Compatible restarts restore saved prediction statistics. Map/model fingerprint
+changes reject the full inference snapshot, including embedded learning; no
+independent history salvage is implemented. Selected-only movement remains
+nonlearning. Deploy matching backend/bundle before loading a map using this
+option, then verify real lighting and alternate guest routes. The November16
+Homelab map removal of the reciprocal Foyer/Guest motion edge is a user-accepted
+sensor-route assumption, not a claim that the physical doorway is absent.
+
+**Historical guest-bedroom incident (resolved by configuration):** the
 [recorded scenario](tests/incidents/test_inc_2026_11_02_2356z_guest_bedroom_missed_activation.py)
-now uses the approved Foyer/Guest map edge and passes; production behavior is
-unchanged by it. See
+retains the November3-approved Foyer/Guest edge and passes unchanged. The new
+Homelab graph removal does not rewrite that historical fixture. See
 [current conformance](SPECIFICATION.md#current-local-conformance).
 
-**Current local validation, 2026-11-07: PASS.** **3,531 Python tests** pass with
-**100% statement and branch coverage** (8,495 statements/3,292 branches), in
-**222.52 seconds**. Separate runs pass all **89 incident tests** and
-**308 frontend tests**. Ruff, strict mypy184 files, TypeScript, shipped build
+**Current local validation, 2026-11-16: PASS.** **3,568 Python tests** pass with
+**100% statement and branch coverage** (8,534 statements/3,308 branches), in
+**1,061.87 seconds** using two workers on the shared VM. Separate runs pass all
+**90 incident tests** and **309 frontend tests**. Ruff, strict mypy185 files,
+TypeScript, shipped build
 freshness and independent source review pass. No frozen incident oracle changed.
 
 The standalone100-event benchmark passes all qualification/timer gates: worst
-positive p99 **2.899ms**, rejected-jump p99 **2.495ms**, below the unchanged
-**5ms** limit. The default-off Visitors toggle adds a persisted manual lighting
+positive p99 **2.811ms**, rejected-jump p99 **2.425ms**, below the unchanged
+**5ms** limit. A separate synthetic four-node unique-forward probe produces
+**100/100 public ON** with zero learned support, p99/max **3.147/3.393ms**;
+it is not a whole-house or physical-actuation measurement.
+The permanent [dining replay](tests/incidents/test_inc_2026_11_16_2319z_dining_missed_prelight.py)
+proved the missing early ON before implementation and now authorizes dining at
+the retained foyer event, about eight seconds before local dining motion.
+Compatible restore and real-target confirmation preserve that single ON.
+The default-off Visitors toggle adds a persisted manual lighting
 hold without changing inference or occupant limits. Its permanent
 [acceptance regression](tests/incidents/test_inc_2026_10_31_0000z_visitors_motion_hold.py)
 proves synthetic public output behavior, not the cause of the historical cycling
@@ -85,7 +112,8 @@ synthetic policy boundary. Both proved their diagnosed failure before the fix.
 Real switch OFF-direction certification and backend deployment remain separate.
 
 Completed November7, living-room, Visitors and office/qualification plans are reconciled and removed; permanent
-regressions and unresolved external operational work remain. See
+regressions and unresolved external operational work remain. The completed
+November16 dining working spec is likewise reconciled and removed. See
 [current conformance and evidence](SPECIFICATION.md#current-local-conformance)
 for exact results and historical failures. Matching backend/assets still need
 deployment and browser reload. No live Home Assistant restart or physical-light

@@ -105,6 +105,15 @@ test("minimal maps and omitted known optional node and zone fields remain accept
     rejectEach(decodeMap, [{}, { nodes: null }, { nodes: [] }, { nodes: "{}" }, { nodes: { a: null } }], "required nodes");
 });
 
+test("unique-forward opt-in is Boolean and survives ordinary map edits", () => {
+    rejectEach(value => decodeNode({ unique_forward_prediction: value }), badBooleans, "unique-forward opt-in");
+    const map = decodeMap({ nodes: { a: { unique_forward_prediction: true }, b: { unique_forward_prediction: false } } });
+    moveNode(map.nodes, "a", 10, 20);
+    renameNode(map.nodes, "a", "approach");
+    assert.equal(map.nodes.approach.unique_forward_prediction, true);
+    assert.equal(map.nodes.b.unique_forward_prediction, false);
+});
+
 test("map extensions preserve nested JSON values across decoding and ordinary map edits", () => {
     const raw = {
         nodes: {

@@ -15,14 +15,30 @@ now embeds the user-approved November3 reciprocal Foyer/Guest adjacency and
 passes: Guest acquires via Dining->Foyer->Guest at00:05:03 and stays ON. Package
 behavior is unchanged by that configuration correction. November7 read-only
 diagnostics confirm the reciprocal adjacency is loaded; no agent live load occurred.
-**Current local validation passed (2026-11-07):**3531 Python tests,
-100% statement and branch coverage (8495 statements/3292 branches); distinct89
-incident and308 frontend cases pass. Ruff, strict mypy184 files, TypeScript,
-shipped build/freshness, independent source review and standalone100-event gates
-pass with unchanged100% coverage and5ms p99 limits. Qualified-residency verification
-and the optional manual-OFF public policy are implemented locally, not deployed.
+**Current local validation passed (2026-11-16):**3568 Python tests,
+100% statement and branch coverage (8534 statements/3308 branches); distinct90
+incident and309 frontend cases pass. Ruff, strict mypy185 files, TypeScript,
+shipped build/freshness, independent source review, standalone100-event gates
+and100 opted-in unique-forward public-ON measurements pass unchanged limits.
+Qualified-residency verification, optional manual-OFF policy and default-off
+unique-forward prelighting are implemented locally, not deployed.
 [Section 19.0](#current-local-conformance) distinguishes current results from
 historical green. No deployment, live restart or physical actuation is claimed.
+
+### Approved opt-in unique-forward prelighting - 2026-11-16
+
+The user approved removing the reciprocal Foyer/Guest motion adjacency despite
+ambiguous same-day sensor sequences, and restoring early dining activation through
+Predictive Controls. The physical doorway still exists; this is an operational
+sensor-route assumption, not proven universal bottom-stair detection. Preserve
+the historical November2 guest replay's original approved map and public oracle.
+The new generic PRED010 authority below is default-off and enabled only for the
+curated foyer node. It does not repair or broaden selected-path learning.
+Exact public replay reproduced the missing early ON before implementation.
+Implementation and complete local validation pass; Section19.0 records the exact
+public red/green replay, boundary controls and performance qualification. No live
+deployment is claimed. The completed working specification is removed; the
+separate dining regression remains the permanent incident artifact.
 
 ### Approved qualified-residency verification amendment - 2026-11-07
 
@@ -1673,7 +1689,9 @@ expiry alone does not turn the output ON. See the approved manual policy above.
 
 - **REQ-PUBLIC-001:** Public edges are emitted once, in deterministic event-time
   order, with reason, belief, threshold, profile, evidence references, and
-  evidence-acquired or prediction-authorized provenance.
+  evidence-acquired or prediction-authorized provenance. Learned predicted policy
+  uses `prediction`; PRED010's separately authorized predicted policy uses
+  `unique_forward_prediction`. Both project through the same active entity.
   Live result/edge callbacks read the completed accepted model frontier, including
   all policy decisions and committed support bindings. Read-only projection and
   strict save/restore are legal; mutation reentry rejects before mutation.
@@ -1714,11 +1732,12 @@ expiry alone does not turn the output ON. See the approved manual policy above.
 ## 12. Prediction and Learning
 
 Prediction is optional policy authorization. It consumes learned accepted
-traversal sequences and may activate the same public `active` entity early for
+traversal sequences or the explicit PRED010 unique-forward opt-in and may activate
+the same public `active` entity early for
 one graph-adjacent target. It is not occupancy evidence and never modifies
 $q_z$, the traversal frontier, count, sensor health, or a learning observation.
 
-A prediction is mature enough to authorize activation only when all of the
+A learned prediction is mature enough to authorize activation only when all of the
 following hold:
 
 1. it was created by a fresh accepted traversal episode on a confirmed track;
@@ -1731,7 +1750,7 @@ following hold:
 
 The current prediction activation lease is 10 seconds. It is short,
 nonrenewing, and bound to its source episode. Lower-confidence predictions remain
-diagnostic only. Compatible target evidence atomically converts the predicted
+diagnostic only unless independently authorized by PRED010. Compatible target evidence atomically converts the predicted
 phase to evidence-acquired `active`; otherwise the lease expires to `off`
 without ordinary release dwell.
 
@@ -1751,7 +1770,7 @@ support remain diagnostic. A future configurable value requires a new reviewed
 specification change.
 
 - **REQ-PRED-001:** Prediction may authorize the normal public `active` output
-  only through the mature path above. It never changes belief, traversal
+  only through the mature learned path above or the opt-in PRED010 path. It never changes belief, traversal
   evidence, count, health, or acquisition classification.
 - **REQ-PRED-002:** A prediction lease expires, cancels on contradictory evidence,
   and never renews itself without a new accepted source traversal episode. One
@@ -1766,7 +1785,8 @@ specification change.
   does not change sensor-evidence belief, graph or track-bootstrap acquisition,
   release, count, or health semantics.
 - **REQ-PRED-005:** A probability of 1.0 inferred from fewer than five accepted
-  transitions is immature and cannot authorize activation. Model maturity is
+  transitions is immature and cannot by itself authorize activation. PRED010 is
+  independent topology authorization, not a change to learned maturity. Model maturity is
   evaluated from the full retained route distribution before candidate filtering
   can make a sparse or non-backtracking target appear certain.
 - **REQ-PRED-006:** Prediction evaluation and publication use the same zero-wait
@@ -1801,7 +1821,8 @@ specification change.
   Departure uses the actual selected source, not a displaced endpoint. Equal-time
   accepted order governs cancellation; due expiry precedes duplicate classification.
   Confirmation remains nonissuing/nonlearning; selection stays4visits/at most2slots.
-  Execution retains .85/support5, full-row statistics and existing health gates.
+  Learned execution retains .85/support5 and full-row statistics; PRED010 may
+  independently authorize an opted-in unique forward zone. Both retain health gates.
   This is approved authority, not a claim that global validation has passed.
 
 - **REQ-PRED-009, approved durable learning (2026-09-14):** Already-qualified
@@ -1827,6 +1848,35 @@ specification change.
   retains accepted work. Runtime drains after publication in finally and preserves
   coalesced saving on failure and on learning-only timer/count changes. Durability
   begins at the completed Store write, not before unsaved operations reach disk.
+
+- **REQ-PRED-010, approved unique-forward circulation opt-in (2026-11-16):**
+  A node's strict Boolean `unique_forward_prediction` defaults false. Only a
+  fresh ordinary-positive confirmed selected operation on `transition_fast`,
+  whose actual suffix contains three distinct physical zones, may use it.
+  Compute static directed outgoing state-sensor candidates excluding current and
+  immediately incoming zones and interaction-only nodes, BEFORE health filtering.
+  Collapse candidates by physical zone; exactly one zone permits selecting one
+  deterministic healthy physical node. Unavailable alternative zones never make
+  an ambiguous graph unique. Emit only this target lease when eligible; otherwise
+  preserve ordinary learned execution. Repeats, aliases, correlated/interaction
+  sources, provisional paths, immediate backtracking and two-node suffixes do
+  not issue this authority. Positive count remains required.
+  Preserve raw full-row learned probability/support and `mature` without fake
+  counts or probability. An immature topology-authorized lease stores reason
+  `unique-forward prediction` and policy provenance `unique_forward_prediction`;
+  ordinary learned leases retain their existing reason/provenance. Reuse PRED008's
+  independent selected grant, ten-second nonrenewing half-open lease,64-record
+  bound and one-target ranking. Evidence from ANY node in the unique target zone
+  cancels the paired lease/grant before policy confirmation or release; source
+  health, actual departure, expiry, capacity and count0 cancellation remain.
+  Real local evidence may confirm without another ON edge. No belief, selection,
+  count, sensor-health or learning observation is created by the predicted output.
+  Restore validates this distinct basis against its persisted selected grant,
+  static opt-in/profile/three-zone geometry, unchanged full-row metrics and exact
+  policy provenance, even after selected visit eviction. No token impersonation,
+  health-filtered uniqueness or authority reconstruction is allowed. Add a
+  current-only `unique_forward_prediction_version:1` fingerprint discriminator
+  and configured opt-in node inventory without altering historical recipes.
 
 ## 13. Persistence and Restart
 
@@ -1876,8 +1926,10 @@ Persist only state needed to reproduce the next decision:
   older witness. Baseline all-known-OFF may retain a previously issued historical
   grant, but cannot issue one. Unknown/unavailable revokes it.
   No missing current proof defaults or reconstruction from selection/startup.
-  Every predicted policy matches exactly one mature retained lease; suppressed
-  mature leases need not have a predicted policy. Its support must equal the retained target
+  Every predicted policy matches exactly one authorized retained lease (mature
+  learned or independently PRED010-authorized), including its authorization
+  provenance; suppressed authorized leases need not have a predicted policy.
+  Its support must equal the retained target
   route count and its probability must equal the raw full-route probability from
   all retained competing counts and priors. The fingerprint covers every
   behavior-affecting map input plus sensor, belief, and policy calibrations.
@@ -2617,7 +2669,81 @@ references remain in [Section 19.5](#deferred-operational-obligations) and
 
 <a id="current-local-conformance"></a>
 
-### 19.0 Current local conformance - 2026-11-07
+### 19.0 Current local conformance - 2026-11-16
+
+**PASS, local implementation only.** PRED010 adds default-off unique-forward
+prediction behind the existing public `active` entity. It requires a confirmed
+three-distinct-zone selected approach, an opted-in `transition_fast` source and
+one static onward physical zone after excluding current/incoming zones and
+interaction-only targets. Unavailable competitors do not establish uniqueness.
+Raw learned statistics and maturity remain truthful; a distinct authorization
+reason/provenance reuses bounded, nonrenewing ten-second grants. Any accepted
+target-zone evidence cancels this authority; compatible restore checks independent
+grant geometry, zone-wide frontiers and exact policy/lease provenance.
+Store7/v4 remains; current-only unique-forward fingerprint inputs reject old
+inference, including embedded learning. Selected-only movement remains nonlearning.
+
+The [permanent dining replay](tests/incidents/test_inc_2026_11_16_2319z_dining_missed_prelight.py)
+retains the four material positive timestamps and count2 from approved read-only
+Homelab evidence in `tmp/dining-early-20261116/`. The captured bridge executed
+`stop` despite satisfying its former early-lighting conditions; dining public ON
+did not occur until its local detection. This migration removed early authority;
+the consumer did not miss an existing early ON. An in-memory map-only replay
+still failed because learned support was zero. The cheapest disproof would be a
+retained early dining public ON or mature authorization; neither was found.
+
+The exact command
+`.venv/bin/pytest -n 0 --no-cov -q tests/incidents/test_inc_2026_11_16_2319z_dining_missed_prelight.py`
+failed before implementation (1failed,0.10s), specifically
+`Missing early dining active at the retained foyer approach`, then passed after
+the fix. It now requires public ON at23:20:01.812478Z,8.128151seconds before
+local dining evidence at23:20:09.940629Z, with compatible restore and confirmation
+without another ON edge. This proves model/public control, not physical actuation.
+The cold pre-walk inference and newly approved graph are explicitly marked
+acceptance assumptions, not a recovered production posterior.
+
+| Executed gate | Completed result |
+| --- | --- |
+| Exact replay and focused prediction boundaries | 139 passed,1.76s; counts0/1/2, static ambiguity/health, zone duplicates, no renewal, eviction, cancellation, restore corruption and provenance controls |
+| Explicit `.venv/bin/pytest -n 2 --no-cov -q tests -k 'test_inc_'` | 90 passed,128.00s; no skips; historical incident oracles unchanged |
+| Full `mise exec -- .venv/bin/pytest -n 2 -q` | 3568 passed,1061.87s; fresh100% statement/branch coverage,8534 statements/3308 branches, zero missing/partial; no exclusions added |
+| Repository Ruff / strict mypy | Pass;185 source files checked |
+| `npm run test:frontend` / `build:frontend` / `check:frontend`, via mise | 309 frontend cases pass; TypeScript, shipped bundle build and freshness pass |
+| Standalone `.venv/bin/python benchmarks/occupancy_performance.py --events 100 --output <report>` | Pass;11 positive workloads100/100, worst p99/max2.810745/3.536228ms; rejected100/100 with zero ON, p99/max2.424718/2.457328ms; all correctness, fanout, sample and timer gates pass |
+| Separate opted-in execution measurements | 100/100 public target ON with zero learned support; p99/max3.147062/3.393030ms, unchanged p99<=5ms/hard<10ms |
+| Homelab map/consumer validation | Map and dining/bridge YAML validators pass;20 unittest cases pass; actual full-map descent and guest-via-bottom controls pass at counts1/2, six cases with strict snapshots and unchanged zero learning |
+| Independent final read-only implementation review | No significant issues found |
+| Both repository whitespace gates | Pass |
+
+Performance ran without coverage or concurrent test workers on the shared Linux
+VM, Python3.12.16. The additional100-sample probe uses
+[`unique_graph`](tests/test_selected_prediction.py) and
+[`RuntimeScenario`](tests/runtime_replay.py): a fresh synthetic four-node
+`a->b->c->t00` runtime at count2 per sample, with `c` opted in. It times the real
+`c` callback through completed public write, excludes setup/prior timer advancement,
+includes replay bookkeeping, and verifies the actual input-phase ON, distinct
+provenance and unchanged learned rows each time. This is not whole-house latency
+or physical actuation. The existing16-zone reference benchmark qualifies its
+separate production-publication paths.
+
+Exactly three hardened-spec passes, independent preimplementation review and
+independent final review are complete. Final requirements/results are reconciled
+here and the completed temporary dining specification is removed; the exact
+regression above remains. The historical guest replay retains its original
+approved reciprocal adjacency and public oracle. The staged Homelab map instead
+removes both Foyer/Guest motion edges, preserves bottom/guest connectivity and
+enables only foyer. Same-day sensor evidence did not prove universal bottom
+coverage; the user explicitly accepted proceeding despite that ambiguity.
+
+**Deployment remains separate:** install matching backend/assets before loading
+the revised map, reload the browser and verify actual descent prelighting,
+guest-via-bottom arrivals and unchanged lux/sleep guards. Preserve original
+inference/learning backups; this semantic/map change cold-starts inference.
+Rollback disables the opt-in and restores both motion edges; never force an old
+snapshot through a mismatched fingerprint. No live mutation, reload, restart,
+physical-light verification, commit, push or release occurred.
+
+#### Historical November7 Local Qualification
 
 **PASS, local implementation only.** PATH011/HEALTH001 preserve verification
 from existing exact qualified unresolved known-ON residency after selected
