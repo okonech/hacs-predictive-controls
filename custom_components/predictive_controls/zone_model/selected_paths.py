@@ -10,12 +10,19 @@ Equal-time observations retain their actual order in the bounded visit tuples.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import cast
 
 from ..model import PredictiveMap
-from .types import EpisodeEffect, EpisodeState, PhysicalNode, TraversalAuthorization
+from .types import (
+    EARLY_ARRIVAL_BRIDGE_WINDOW,
+    EpisodeEffect,
+    EpisodeState,
+    PhysicalNode,
+    TraversalAuthorization,
+)
 
+SELECTED_PATH_VERSION = 3
 _KINDS = frozenset({"positive", "correlated_positive", "interaction"})
 _ORIGINS = frozenset({"none", "ordinary", "correlated", "interaction"})
 _LIMIT = 4
@@ -62,6 +69,7 @@ class SelectedVisit:
     at: datetime
     kind: str
     branch_active: bool = True
+    bridged_at: datetime | None = None
 
     def __post_init__(self) -> None:
         _text(self.zone)
@@ -69,11 +77,29 @@ class SelectedVisit:
         if (type(self.kind) is not str or self.kind not in _KINDS
             or type(self.branch_active) is not bool):
             raise ValueError("Selected visit kind or branch flag is invalid")
+        if self.bridged_at is not None:
+            _utc(self.bridged_at)
+            if (
+                self.kind == "interaction"
+                or not timedelta(0)
+                <= self.bridged_at - self.at
+                <= EARLY_ARRIVAL_BRIDGE_WINDOW
+            ):
+                raise ValueError("Selected visit bridge timestamp is invalid")
+
+    @property
+    def causal_at(self) -> datetime:
+        return self.at if self.bridged_at is None else self.bridged_at
 
 
-def _visit_key(visit: SelectedVisit) -> tuple[datetime, str, str, str, str, bool]:
-    return (visit.at, visit.node_id, visit.zone, visit.episode_id,
-            visit.kind, visit.branch_active)
+_VisitKey = tuple[datetime, datetime, str, str, str, str, bool, bool]
+
+
+def _visit_key(visit: SelectedVisit) -> _VisitKey:
+    return (
+        visit.causal_at, visit.at, visit.node_id, visit.zone, visit.episode_id,
+        visit.kind, visit.branch_active, visit.bridged_at is not None,
+    )
 
 
 def _validate_causal_order(
@@ -146,7 +172,10 @@ class SelectedPath:
                 item.__post_init__()
             if len({item.episode_id for item in records}) != len(records):
                 raise ValueError("Selected path repeats an observation")
-            if any(a.at > b.at for a, b in zip(records, records[1:], strict=False)):
+            if any(
+                a.causal_at > b.causal_at
+                for a, b in zip(records, records[1:], strict=False)
+            ):
                 raise ValueError("Selected observations are out of order")
             generations: dict[str, int] = {}
             for visit in records:
@@ -154,6 +183,38 @@ class SelectedPath:
                 if generation <= generations.get(visit.node_id, 0):
                     raise ValueError("Selected same-node generations are out of order")
                 generations[visit.node_id] = generation
+        for index, item in enumerate(self.visits):
+            if item.bridged_at is None:
+                continue
+            if index == 0:
+                if len(self.visits) < _LIMIT:
+                    raise ValueError("Bridged visit cannot open an unevicted history")
+            elif item.bridged_at != self.visits[index - 1].causal_at:
+                raise ValueError("Bridged visit lacks matching causal predecessor")
+        for records in (self.route, *self.branch_routes):
+            for index, item in enumerate(records):
+                if item.bridged_at is None:
+                    continue
+                if index == 0:
+                    if (
+                        len(self.visits) < _LIMIT
+                        or item in self.visits[1:]
+                        or item.causal_at > self.visits[0].causal_at
+                    ):
+                        raise ValueError(
+                            "Bridged visit cannot open an unevicted route"
+                        )
+                else:
+                    previous = records[index - 1]
+                    if (
+                        previous.bridged_at is not None
+                        or previous.at != item.bridged_at
+                        or previous.zone == item.zone
+                    ):
+                        raise ValueError(
+                            "Bridged route visit requires an unbridged cross-zone "
+                            "predecessor"
+                        )
         if self.visits[-1] != self.route[-1] or self.spatial_at > self.updated_at:
             raise ValueError("Selected endpoint or spatial frontier is inconsistent")
         if not self.endpoint_eligible and self.endpoint.branch_active:
@@ -164,20 +225,23 @@ class SelectedPath:
         if len(self.visits) < _LIMIT:
             if self.visits[0].kind == "correlated_positive":
                 raise ValueError("Correlation cannot admit a selected path")
-        if (len(self.visits) < _LIMIT or self.spatial_at >= self.visits[0].at):
-            if self.spatial_at not in {visit.at for visit in self.visits}:
+        if len(self.visits) < _LIMIT or self.spatial_at >= self.visits[0].causal_at:
+            if self.spatial_at not in {visit.causal_at for visit in self.visits}:
                 raise ValueError("Selected spatial frontier was not observed")
         if self.track_confidence == "confirmed" and len(self.visits) < 3:
             raise ValueError("Confirmed selection requires three observed visits")
-        by_node: dict[str, dict[int, datetime]] = {}
+        by_node: dict[str, dict[int, tuple[datetime, datetime]]] = {}
         for visit in self.occurrences:
             generation = _generation(visit.node_id, visit.episode_id, visit.at)
             times = by_node.setdefault(visit.node_id, {})
-            if times.setdefault(generation, visit.at) != visit.at:
+            pair = (visit.at, visit.causal_at)
+            if times.setdefault(generation, pair) != pair:
                 raise ValueError("Selected generation has conflicting occurrences")
         for times in by_node.values():
-            ordered = [times[generation] for generation in sorted(times)]
-            if ordered != sorted(ordered):
+            ordered_pairs = [times[generation] for generation in sorted(times)]
+            ats = [pair[0] for pair in ordered_pairs]
+            causals = [pair[1] for pair in ordered_pairs]
+            if ats != sorted(ats) or causals != sorted(causals):
                 raise ValueError("Selected generation chronology is inconsistent")
         history = {visit.episode_id: visit for visit in self.visits}
         route = {visit.episode_id: visit for visit in self.route}
@@ -250,13 +314,13 @@ class SelectedPath:
 
     @property
     def updated_at(self) -> datetime:
-        return self.visits[-1].at
+        return self.visits[-1].causal_at
 
 
 def _path_key(path: SelectedPath) -> tuple[
-    tuple[tuple[datetime, str, str, str, str, bool], ...],
-    tuple[tuple[datetime, str, str, str, str, bool], ...], datetime, str, bool,
-    tuple[tuple[tuple[datetime, str, str, str, str, bool], ...], ...],
+    tuple[_VisitKey, ...],
+    tuple[_VisitKey, ...], datetime, str, bool,
+    tuple[tuple[_VisitKey, ...], ...],
 ]:
     # Full causal records, including duplicate nodes, define canonical order.
     return (tuple(map(_visit_key, path.route)), tuple(map(_visit_key, path.visits)),
@@ -326,14 +390,21 @@ class SelectedSource:
     at: datetime | None = None
     origin: str = "none"
     consumed: bool = False
+    bridge_eligible: bool = False
 
     def __post_init__(self) -> None:
         _text(self.node_id)
-        if (type(self.origin) is not str or self.origin not in _ORIGINS
-            or type(self.consumed) is not bool):
+        if (
+            type(self.origin) is not str or self.origin not in _ORIGINS
+            or type(self.consumed) is not bool
+            or type(self.bridge_eligible) is not bool
+        ):
             raise ValueError("Selected source class or consumption is invalid")
         if self.origin == "none":
-            if self.episode_id is not None or self.at is not None or self.consumed:
+            if (
+                self.episode_id is not None or self.at is not None
+                or self.consumed or self.bridge_eligible
+            ):
                 raise ValueError("An unobserved source cannot carry provenance")
         else:
             if self.episode_id is None or self.at is None:
@@ -341,6 +412,11 @@ class SelectedSource:
             _generation(self.node_id, self.episode_id, self.at)
             if self.origin != "ordinary" and not self.consumed:
                 raise ValueError("Only ordinary observations can seed a path")
+            if self.bridge_eligible and (
+                self.origin not in {"ordinary", "correlated"}
+                or (self.origin == "ordinary" and self.consumed)
+            ):
+                raise ValueError("Selected source bridge eligibility is invalid")
 
 
 class SelectedPaths:
@@ -452,6 +528,20 @@ class SelectedPaths:
                 and state.status not in {"baseline", "unavailable"}
             )
 
+        def bridge_live(node_id: str, source: SelectedSource) -> bool:
+            if not source.bridge_eligible:
+                return False
+            assert source.at is not None and source.episode_id is not None
+            state = current.get(node_id)
+            return bool(
+                self._matches(state, node_id) and state is not None
+                and state.episode_id == source.episode_id
+                and state.status == "asserted" and state.known_on
+                and not state.health_warning and not state.cadence_warning
+                and state.started_at == source.at
+                and state.traversal_valid_until is not None
+            )
+
         self._paths = _canonical(tuple(
             None if path is None else _normalized_path(
                 tuple(map(prune, path.visits)), tuple(map(prune, path.route)),
@@ -459,13 +549,33 @@ class SelectedPaths:
                 path.spatial_at, path.track_confidence, endpoint_eligible(path),
             ) for path in self._paths
         ))
-        self._sources = {
-            node_id: replace(source, consumed=True)
-            if source.origin == "ordinary" and not source.consumed
-            and not eligible(node_id, source.episode_id, live=True) else source
-            for node_id, source in self._sources.items()
-        }
+        updated_sources: dict[str, SelectedSource] = {}
+        for node_id, source in self._sources.items():
+            consumed = source.consumed or (
+                source.origin == "ordinary"
+                and not eligible(node_id, source.episode_id, live=True)
+            )
+            bridge_eligible = bridge_live(node_id, source)
+            updated_sources[node_id] = (
+                source
+                if consumed == source.consumed
+                and bridge_eligible == source.bridge_eligible
+                else replace(
+                    source, consumed=consumed, bridge_eligible=bridge_eligible,
+                )
+            )
+        self._sources = updated_sources
         self._at = at
+
+    def revoke_bridge_eligible(self, node_id: str, episode_id: str) -> None:
+        """Revoke bridge eligibility for an episode authorized outside bridging."""
+        source = self._sources.get(node_id)
+        if (
+            source is not None
+            and source.episode_id == episode_id
+            and source.bridge_eligible
+        ):
+            self._sources[node_id] = replace(source, bridge_eligible=False)
 
     def _fresh(self, effect: EpisodeEffect, state: EpisodeState) -> bool:
         if effect.kind not in _KINDS or effect.node_id not in self._nodes:
@@ -576,7 +686,7 @@ class SelectedPaths:
         return max(branches, key=lambda item: (
             not (item[0].endpoint.node_id in resident_nodes
                  and item[0].endpoint.zone != target.zone),
-            item[1][-1].at, item[0].updated_at,
+            item[1][-1].causal_at, item[0].updated_at,
             _path_key(item[0]), item[0].causal_rank(item[1][-1]),
         ), default=None)
 
@@ -619,7 +729,7 @@ class SelectedPaths:
             if (len({a.node_id, b.node_id, c.node_id}) == 3
                     and a.zone != b.zone and b.zone != c.zone):
                 confidence = "confirmed"
-        spatial_at = (target.at if target.zone != old.endpoint.zone
+        spatial_at = (target.causal_at if target.zone != old.endpoint.zone
                       else old.spatial_at)
         return _normalized_path(visits, route, witnesses, spatial_at, confidence)
 
@@ -647,12 +757,16 @@ class SelectedPaths:
         return (1, path.track_confidence == "confirmed",
             path.spatial_at, _path_key(path))
 
-    def _record(self, effect: EpisodeEffect, *, consumed: bool) -> None:
+    def _record(
+        self, effect: EpisodeEffect, *, consumed: bool,
+        bridge_eligible: bool = False,
+    ) -> None:
         origin = {"positive": "ordinary", "correlated_positive": "correlated",
                   "interaction": "interaction"}[effect.kind]
         self._sources[effect.node_id] = SelectedSource(
             effect.node_id, effect.episode_id, effect.at, origin,
             consumed or origin != "ordinary",
+            bridge_eligible=bridge_eligible,
         )
 
     def observe(
@@ -667,8 +781,23 @@ class SelectedPaths:
         nonmatching/duplicate/flap effect cannot assign a slot or rearm a source.
         Legacy authorization runs only after this returns None, then may be adopted.
         """
+        authorization, _ = self.observe_with_bridges(
+            effect, state, states, before=before, resident_nodes=resident_nodes,
+        )
+        return authorization
+
+    def observe_with_bridges(
+        self, effect: EpisodeEffect, state: EpisodeState,
+        states: tuple[EpisodeState, ...],
+        *, before: tuple[EpisodeState, ...] | None = None,
+        resident_nodes: frozenset[str] = frozenset(),
+    ) -> tuple[
+        TraversalAuthorization | None,
+        tuple[tuple[TraversalAuthorization, str], ...],
+    ]:
+        """Select M and bridge any eligible live early arrivals T around M."""
         if not self._fresh(effect, state) or self._accounted(effect):
-            return None
+            return None, ()
         current = {item.node_id: item for item in states}
         if len(current) != len(states) or current.get(state.node_id) != state:
             raise ValueError("Selected observation requires the current target state")
@@ -681,7 +810,7 @@ class SelectedPaths:
         if not self._count:
             self._record(effect, consumed=True)
             self.reconcile(states, effect.at)
-            return None
+            return None, ()
         target = self._visit(effect)
         continuation = self._continuation(target, current, resident_nodes)
         old: SelectedPath | None = None
@@ -697,9 +826,17 @@ class SelectedPaths:
             elif effect.kind == "interaction":
                 path = SelectedPath((target,), (target,), target.at)
             else:
-                self._record(effect, consumed=False)
+                can_bridge = bool(
+                    not state.health_warning
+                    and not state.cadence_warning
+                    and state.traversal_valid_until is not None
+                    and effect.at < state.traversal_valid_until
+                )
+                self._record(
+                    effect, consumed=False, bridge_eligible=can_bridge,
+                )
                 self.reconcile(states, effect.at)
-                return None
+                return None, ()
         authorization = TraversalAuthorization(
             effect.node_id, effect.zone, effect.episode_id, effect.at,
             True, "selected_path", track_confidence=path.track_confidence,
@@ -711,10 +848,73 @@ class SelectedPaths:
         if source is not None:
             record = self._sources[source.node_id]
             if record.episode_id == source.episode_id:
-                self._sources[source.node_id] = replace(record, consumed=True)
+                self._sources[source.node_id] = replace(
+                    record, consumed=True, bridge_eligible=False,
+                )
         self._record(effect, consumed=True)
         self.reconcile(states, effect.at)
-        return authorization
+        bridged: list[tuple[TraversalAuthorization, str]] = []
+        if effect.kind in {"positive", "correlated_positive"} and source is not None:
+            m_path = next(
+                candidate for candidate in self._paths
+                if candidate is not None
+                and candidate.endpoint.episode_id == effect.episode_id
+            )
+            m_prefix = m_path.route
+            covered = self.covered_nodes
+            final_states = {item.node_id: item for item in states}
+            candidates: list[tuple[datetime, str, SelectedSource]] = []
+            for neighbor_id in self._neighbors[effect.node_id]:
+                if (
+                    neighbor_id in covered
+                    or neighbor_id in self._neighbors[source.node_id]
+                    or self._nodes[neighbor_id].zone in {effect.zone, source.zone}
+                ):
+                    continue
+                src = self._sources[neighbor_id]
+                if not src.bridge_eligible:
+                    continue
+                assert src.episode_id is not None and src.at is not None
+                cand_state = final_states[neighbor_id]
+                assert cand_state.traversal_valid_until is not None
+                if (
+                    not source.causal_at <= src.at <= effect.at
+                    or effect.at - src.at > EARLY_ARRIVAL_BRIDGE_WINDOW
+                    or effect.at >= cand_state.traversal_valid_until
+                ):
+                    continue
+                candidates.append((src.at, neighbor_id, src))
+            candidates.sort(key=lambda item: (item[0], item[1]))
+            for src_at, neighbor_id, src in candidates[:_LIMIT]:
+                assert src.episode_id is not None
+                visit_kind = (
+                    "positive" if src.origin == "ordinary"
+                    else "correlated_positive"
+                )
+                bridged_visit = SelectedVisit(
+                    neighbor_id, self._nodes[neighbor_id].zone, src.episode_id,
+                    src_at, visit_kind, branch_active=True,
+                    bridged_at=effect.at,
+                )
+                next_path = self._advance_path(m_path, m_prefix, bridged_visit)
+                self._install(next_path, m_path, resident_nodes)
+                m_path = next_path
+                self._sources[neighbor_id] = replace(
+                    src, consumed=True, bridge_eligible=False,
+                )
+                bridged.append((
+                    TraversalAuthorization(
+                        neighbor_id, bridged_visit.zone,
+                        bridged_visit.episode_id, effect.at, True,
+                        "early_arrival_bridge",
+                        track_confidence=next_path.track_confidence,
+                        path_node_ids=tuple(v.node_id for v in next_path.route[-3:]),
+                        provenance_kind="early_arrival_bridge",
+                        selected_source_episode_ids=(effect.episode_id,),
+                    ),
+                    visit_kind,
+                ))
+        return authorization, tuple(bridged)
 
     def adopt(
         self, effect: EpisodeEffect, state: EpisodeState,
@@ -734,8 +934,13 @@ class SelectedPaths:
         if (source.episode_id != effect.episode_id or source.consumed
                 or source.origin != "ordinary" or self._at != effect.at
                 or not authorization.authorized
-                or authorization.reason in {"selected_path", "prediction_authorized"}
-                or authorization.provenance_kind in {"selected_path", "prediction"}
+                or authorization.reason in {
+                    "selected_path", "prediction_authorized",
+                    "early_arrival_bridge",
+                }
+                or authorization.provenance_kind in {
+                    "selected_path", "prediction", "early_arrival_bridge",
+                }
                 or authorization.target_node_id != effect.node_id
                 or authorization.target_zone != effect.zone
                 or authorization.target_episode_id != effect.episode_id
@@ -746,7 +951,7 @@ class SelectedPaths:
             SelectedPath((target,), (target,), target.at),
             resident_nodes=resident_nodes,
         )
-        self._record(effect, consumed=True)
+        self._record(effect, consumed=True, bridge_eligible=False)
 
     def set_count(self, count: int, at: datetime) -> None:
         """Invalid counts retain N; reduction is not an observed departure."""
@@ -763,7 +968,7 @@ class SelectedPaths:
         self._at = at
         if not count:
             self._sources = {
-                key: replace(source, consumed=True)
+                key: replace(source, consumed=True, bridge_eligible=False)
                 if source.origin != "none" else source
                 for key, source in self._sources.items()
             }
@@ -796,13 +1001,17 @@ class SelectedPaths:
                 raise ValueError("Selected source physical class disagrees with map")
             if source.at is not None and source.at > at:
                 raise ValueError("Selected source occurs after restore")
-            if not self._count and source.origin != "none" and not source.consumed:
+            if not self._count and source.origin != "none" and (
+                not source.consumed or source.bridge_eligible
+            ):
                 raise ValueError("Count zero cannot retain usable origins")
         accounted: set[str] = set()
         occurrences: dict[tuple[str, int], str] = {}
-        chronology: dict[str, dict[int, datetime]] = {
+        chronology: dict[str, dict[int, tuple[datetime, datetime]]] = {
             source.node_id: {
-                _generation(source.node_id, source.episode_id, source.at): source.at,
+                _generation(source.node_id, source.episode_id, source.at): (
+                    source.at, source.at,
+                ),
             } for source in sources
             if source.episode_id is not None and source.at is not None
         }
@@ -828,7 +1037,7 @@ class SelectedPaths:
                     raise ValueError("Selected visit lacks its consumption ledger")
                 generation = _generation(visit.node_id, visit.episode_id, visit.at)
                 latest = _generation(source.node_id, source.episode_id, source.at)
-                chronology[visit.node_id][generation] = visit.at
+                chronology[visit.node_id][generation] = (visit.at, visit.causal_at)
                 identity = visit.node_id, generation
                 if (occurrences.setdefault(identity, visit.episode_id)
                     != visit.episode_id):
@@ -842,6 +1051,7 @@ class SelectedPaths:
                     raise ValueError("Superseded generation cannot supply authority")
                 if latest == generation and (
                     source.episode_id != visit.episode_id or not source.consumed
+                    or source.bridge_eligible
                     or source.origin != {"positive": "ordinary",
                                          "correlated_positive": "correlated",
                                          "interaction": "interaction"}[visit.kind]
@@ -853,8 +1063,10 @@ class SelectedPaths:
                    for a, b in zip(witness, witness[1:], strict=False)):
                 raise ValueError("Selected route contains an unobserved graph edge")
         for times in chronology.values():
-            ordered = [times[generation] for generation in sorted(times)]
-            if ordered != sorted(ordered):
+            ordered_pairs = [times[generation] for generation in sorted(times)]
+            ats = [pair[0] for pair in ordered_pairs]
+            causals = [pair[1] for pair in ordered_pairs]
+            if ats != sorted(ats) or causals != sorted(causals):
                 raise ValueError("Selected generation chronology differs across paths")
         _validate_causal_order(tuple(
             sequence for path in paths if path is not None
@@ -895,10 +1107,14 @@ def _boolean(value: object) -> bool:
 def _decode_visit(value: object) -> SelectedVisit:
     data = _object(value, {
         "node_id", "zone", "episode_id", "at", "kind", "branch_active",
+        "bridged_at",
     })
-    return SelectedVisit(_text(data["node_id"]), _text(data["zone"]),
-                         _text(data["episode_id"]), _timestamp(data["at"]),
-                         _text(data["kind"]), _boolean(data["branch_active"]))
+    return SelectedVisit(
+        _text(data["node_id"]), _text(data["zone"]),
+        _text(data["episode_id"]), _timestamp(data["at"]),
+        _text(data["kind"]), _boolean(data["branch_active"]),
+        None if data["bridged_at"] is None else _timestamp(data["bridged_at"]),
+    )
 
 
 def decode_paths(value: object) -> tuple[SelectedPath | None, ...]:
@@ -947,12 +1163,16 @@ def decode_sources(value: object) -> tuple[SelectedSource, ...]:
     """Decode one canonical consumption record per node, never infer an origin."""
     result: list[SelectedSource] = []
     for item in _array(value):
-        data = _object(item, {"node_id", "episode_id", "at", "origin", "consumed"})
+        data = _object(item, {
+            "node_id", "episode_id", "at", "origin", "consumed",
+            "bridge_eligible",
+        })
         result.append(SelectedSource(
             _text(data["node_id"]),
             None if data["episode_id"] is None else _text(data["episode_id"]),
             None if data["at"] is None else _timestamp(data["at"]),
             _text(data["origin"]), _boolean(data["consumed"]),
+            _boolean(data["bridge_eligible"]),
         ))
     ids = tuple(item.node_id for item in result)
     if ids != tuple(sorted(set(ids))):

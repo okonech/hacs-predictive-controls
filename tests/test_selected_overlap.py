@@ -439,8 +439,8 @@ def test_old_fingerprint_rejects_before_decoder_and_no_new_persisted_root(
     assert payload["schema"] == "zone-belief-v4"
     assert "selected_path_version" not in payload
     fingerprint = persistence._target_map_fingerprint_payload(mapping)
-    assert fingerprint["selected_path_version"] == 2
-    fingerprint["selected_path_version"] = 1
+    assert fingerprint["selected_path_version"] == 3
+    fingerprint["selected_path_version"] = 2
     payload["map_fingerprint"] = persistence._fingerprint(fingerprint)
 
     def forbidden(_value: object) -> None:
@@ -461,7 +461,7 @@ def test_real_status_producer_version_and_overlap_inventory() -> None:
             replay.send(f"binary_sensor.{node}", "on", at(index))
         payload = runtime_status_payload(replay.runtime)
         diagnostics = payload["occupancy_diagnostics"]
-        assert diagnostics["selected_path_version"] == 2
+        assert diagnostics["selected_path_version"] == 3
         path = diagnostics["selected_paths"][0]
         assert len(path["branch_routes"]) == 2
         assert path["covered_node_ids"] == path["eligible_node_ids"] == [

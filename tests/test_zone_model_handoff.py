@@ -1768,7 +1768,7 @@ def test_selected_precedence_uses_current_path_not_legacy_fallback(
         pending = engine.observe(_input("c", "on", 302))
         assert not pending.authorizations[0].authorized
         assert not pending.policy_events and not _policy(engine, "c").active
-        at, target = 303, "b"
+        at, target = 313, "b"
     else:
         engine.observe(_input("a", "off", 302))
         engine.advance(_at(3902))

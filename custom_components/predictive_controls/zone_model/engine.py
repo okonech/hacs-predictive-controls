@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
-from datetime import datetime
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from itertools import groupby
 
 from ..model import PredictiveMap
@@ -36,6 +36,7 @@ from .supported_gap_acquisition import (
 from .supports import AnonymousSupportTracker
 from .traversal import TraversalFrontier
 from .types import (
+    EARLY_ARRIVAL_BRIDGE_WINDOW,
     CountInput,
     EpisodeEffect,
     EpisodeState,
@@ -61,6 +62,14 @@ from .validation import (
     direct_different_zone_pair,
     episode_reference,
 )
+
+
+@dataclass(frozen=True)
+class _BridgedArrival:
+    authorization: TraversalAuthorization
+    state: EpisodeState
+    effect: EpisodeEffect
+    belief_before: ZoneBeliefState
 
 
 class ZoneModelEngine:
@@ -94,6 +103,7 @@ class ZoneModelEngine:
 
         self._map = predictive_map
         self._nodes = build.nodes
+        self._nodes_by_id = {node.node_id: node for node in self._nodes}
         self._episodes = PhysicalEpisodes(self._nodes, diagnostic_warnings=False)
         self._selected_paths = SelectedPaths(predictive_map, self._nodes, initial_count)
         self._path_health = PathHealth(self._nodes)
@@ -614,6 +624,11 @@ class ZoneModelEngine:
         authorizations: list[TraversalAuthorization] = []
         source_authorizations: list[TraversalAuthorization] = []
         unsupported_targets: set[str] = set()
+        bridged_by_zone: dict[
+            str, tuple[EpisodeState, EpisodeEffect, TraversalAuthorization],
+        ] = {}
+        bridged_before_by_zone: dict[str, ZoneBeliefState] = {}
+        observed_node_ids = {update.state.node_id}
         for effect in effects:
             # Deadlines were reconciled before the external observation. Do not
             # prune its old target generation before fresh branch selection.
@@ -622,8 +637,10 @@ class ZoneModelEngine:
             jump_candidate = self._selected_paths.unsupported_jump(
                 effect, update.state, selected_before,
             )
-            authorization, applied_effect, issued_token = self._apply_effect(
-                update.state, effect, selected_before=selected_before,
+            authorization, applied_effect, issued_token, bridged_arrivals = (
+                self._apply_effect(
+                    update.state, effect, selected_before=selected_before,
+                )
             )
             if (jump_candidate
                 and (authorization is None or not authorization.authorized)
@@ -648,6 +665,15 @@ class ZoneModelEngine:
                     != "predicted"
                 ):
                     source_authorizations.append(authorization)
+            for bridged in bridged_arrivals:
+                authorizations.append(bridged.authorization)
+                observed_node_ids.add(bridged.state.node_id)
+                bridged_before_by_zone.setdefault(
+                    bridged.authorization.target_zone, bridged.belief_before,
+                )
+                bridged_by_zone[bridged.authorization.target_zone] = (
+                    bridged.state, bridged.effect, bridged.authorization,
+                )
             final_effect = applied_effect
             final_authorization = authorization
             final_token = issued_token
@@ -721,7 +747,7 @@ class ZoneModelEngine:
         prediction_leases = self._prepare_predictions(
             event.event_at, tuple(source_authorizations), effects=effects,
             departure_authorizations=tuple(authorizations),
-            observed_node_ids=frozenset({update.state.node_id}),
+            observed_node_ids=frozenset(observed_node_ids),
         )
         self._path_health.observe(
             self._episodes.states, event.event_at, self._selected_paths.covered_nodes,
@@ -742,13 +768,18 @@ class ZoneModelEngine:
         ) -> None:
             publications.append((policy_event, decision, authorization))
 
+        zone_belief_before = {
+            zone: belief for zone, belief in retained_beliefs.items()
+            if belief_before is None or zone != update.state.zone
+        }
+        for zone, belief in bridged_before_by_zone.items():
+            zone_belief_before.setdefault(zone, belief)
+
         decisions, policy_events = self._evaluate_policies(
             event.event_at, processing_at, update.state, final_effect,
             final_authorization, belief_before,
-            belief_before_by_zone={
-                zone: belief for zone, belief in retained_beliefs.items()
-                if belief_before is None or zone != update.state.zone
-            },
+            belief_before_by_zone=zone_belief_before,
+            bridged_by_zone=bridged_by_zone,
             settled_endpoint_zones=frozenset(
                 support.current_zone
                 for support in prepared_support.transition.supports
@@ -757,6 +788,16 @@ class ZoneModelEngine:
             prediction_leases=prediction_leases,
             decision_callback=collect_publication if decision_callback else None,
         )
+        local_policy = self._policies[update.state.zone].state
+        if (
+            final_effect is not None
+            and local_policy.phase == "active"
+            and local_policy.activation_reason == "prediction_confirmed"
+            and local_policy.activation_episode_id == final_effect.episode_id
+        ):
+            self._selected_paths.revoke_bridge_eligible(
+                final_effect.node_id, final_effect.episode_id,
+            )
         self._supports.commit_prepared(prepared_support)
         pending_expiry_decisions = self._record_pending_expiries(
             event.event_at, processing_at
@@ -1054,11 +1095,12 @@ class ZoneModelEngine:
         TraversalAuthorization | None,
         EpisodeEffect,
         TraversalToken | None,
+        tuple[_BridgedArrival, ...],
     ]:
         filter_ = self._filters[effect.zone]
         token: TraversalToken | None
         if self._count.state.expected_count == 0:
-            return None, effect, None
+            return None, effect, None, ()
         if effect.kind in {"positive", "correlated_positive", "interaction"}:
             if effect.kind == "positive":
                 filter_.apply_positive(effect.episode_id, effect.at, effect.reliability)
@@ -1069,7 +1111,7 @@ class ZoneModelEngine:
             else:
                 filter_.apply_interaction(effect.episode_id, effect.at)
             covered_before = self._selected_paths.covered_zones
-            selected = self._selected_paths.observe(
+            selected, bridged_items = self._selected_paths.observe_with_bridges(
                 effect, state, self._episodes.states, before=selected_before,
                 resident_nodes=self._qualified_resident_nodes(selected_before),
             )
@@ -1085,8 +1127,37 @@ class ZoneModelEngine:
                 if effect.kind != "interaction":
                     filter_.apply_arrival_transition(effect.episode_id, effect.at)
                 self._update_occupancy_evidence(state, effect, selected)
+                bridged_arrivals: list[_BridgedArrival] = []
+                if bridged_items:
+                    episodes_by_node = {
+                        peer.node_id: peer for peer in self._episodes.states
+                    }
+                    for b_auth, b_kind in bridged_items:
+                        t_state = episodes_by_node[b_auth.target_node_id]
+                        self._frontier.sync(t_state, effect.at, invalidate=True)
+                        b_effect = EpisodeEffect(
+                            b_auth.target_node_id,
+                            b_auth.target_zone,
+                            b_auth.target_episode_id,
+                            b_kind,
+                            effect.at,
+                            self._nodes_by_id[b_auth.target_node_id].reliability,
+                        )
+                        t_filter = self._filters[b_auth.target_zone]
+                        b_before = t_filter.state
+                        t_filter.restore_path(effect.at)
+                        if t_filter.state.generation_episode_id == (
+                            b_auth.target_episode_id
+                        ):
+                            t_filter.apply_arrival_transition(
+                                b_auth.target_episode_id, effect.at,
+                            )
+                        self._update_occupancy_evidence(t_state, b_effect, b_auth)
+                        bridged_arrivals.append(
+                            _BridgedArrival(b_auth, t_state, b_effect, b_before)
+                        )
                 self._coverage_changed(covered_before, effect.at)
-                return selected, effect, None
+                return selected, effect, None, tuple(bridged_arrivals)
             self._coverage_changed(covered_before, effect.at)
         if effect.kind == "positive":
             settled_support = self._supports.settled_endpoint_for(state)
@@ -1133,7 +1204,7 @@ class ZoneModelEngine:
                     effect.at,
                 )
             self._update_occupancy_evidence(state, effect, authorization)
-            return authorization, effect, token
+            return authorization, effect, token, ()
         if effect.kind == "correlated_positive":
             settled_support = self._supports.settled_endpoint_for(state)
             authorization = self._frontier.authorize_correlated_target(
@@ -1147,6 +1218,9 @@ class ZoneModelEngine:
                 allow_missed_edge=False,
             )
             if authorization.authorized:
+                self._selected_paths.revoke_bridge_eligible(
+                    effect.node_id, effect.episode_id,
+                )
                 filter_.apply_arrival_transition(effect.episode_id, effect.at)
             support_backed = self._supports.has_transfer_authority(authorization)
             token = (
@@ -1160,14 +1234,14 @@ class ZoneModelEngine:
                 else None
             )
             self._update_occupancy_evidence(state, effect, authorization)
-            return authorization, effect, token
+            return authorization, effect, token, ()
         if effect.kind == "correlated_flap_ignored":
             if self._frontier.reopen_authorized_continuity(state, effect):
                 effect = replace(effect, kind="correlated_continuity_authorized")
                 filter_.supersede_outward(effect.episode_id, effect.at)
             else:
                 self._frontier.sync(state, effect.at)
-            return None, effect, None
+            return None, effect, None, ()
         # Engine episode diagnostics are disabled; unsupported effects fail fast.
         assert effect.kind == "stable_clear"
         if filter_.state.generation_episode_id == effect.episode_id:
@@ -1195,7 +1269,7 @@ class ZoneModelEngine:
             departure_source, effect, episode_states=departure_states,
         )
         self._frontier.sync(state, effect.at)
-        return None, effect, None
+        return None, effect, None, ()
 
     def _update_occupancy_evidence(
         self, state: EpisodeState, effect: EpisodeEffect,
@@ -1209,14 +1283,16 @@ class ZoneModelEngine:
         local = self._filters[effect.zone]
         evidence = local.state.occupancy_evidence
         if SHARED_PROFILES[state.profile_name].role == "stay":
+            assert state.started_at is not None
             observation = OccupancyObservation(
-                effect.node_id, effect.episode_id, effect.kind, effect.at,
+                effect.node_id, effect.episode_id, effect.kind, state.started_at,
             )
             if evidence is not None:
-                evidence = replace(
-                    evidence, latest=observation,
-                    resolved_at=None, resolution_kind=None,
-                )
+                if observation.at >= evidence.latest.at:
+                    evidence = replace(
+                        evidence, latest=observation,
+                        resolved_at=None, resolution_kind=None,
+                    )
             elif self._policies[effect.zone].qualifies_occupancy(
                 effect.at, local.state, state, effect, authorization,
             ):
@@ -1229,7 +1305,8 @@ class ZoneModelEngine:
                 local.set_occupancy_evidence(evidence, effect.at)
         direct_sources = (
             authorization.selected_source_episode_ids
-            if authorization is not None and authorization.reason == "selected_path"
+            if authorization is not None
+            and authorization.reason in {"selected_path", "early_arrival_bridge"}
             else ()
         )
         for zone, filter_ in self._filters.items():
@@ -1899,6 +1976,9 @@ class ZoneModelEngine:
         belief_before: ZoneBeliefState | None,
         *,
         belief_before_by_zone: Mapping[str, ZoneBeliefState] | None = None,
+        bridged_by_zone: Mapping[
+            str, tuple[EpisodeState, EpisodeEffect, TraversalAuthorization],
+        ] | None = None,
         settled_endpoint_zones: frozenset[str] | None = None,
         emit_events: bool = True,
         prediction_leases: tuple[PredictionLease, ...] = (),
@@ -1932,6 +2012,8 @@ class ZoneModelEngine:
         priority_zones = set(prediction_by_zone)
         if local_state is not None:
             priority_zones.add(local_state.zone)
+        if bridged_by_zone:
+            priority_zones.update(bridged_by_zone)
         ordered_zones = sorted(
             self._policies,
             key=lambda zone: (zone not in priority_zones, zone),
@@ -1945,13 +2027,16 @@ class ZoneModelEngine:
                 if belief_before is not None and belief_before.zone == zone
                 else belief_after
             )
-            state = (
-                local_state
-                if local_state is not None and local_state.zone == zone
-                else None
-            )
-            effect = local_effect if state is not None else None
-            candidate_authorization = authorization if state is not None else None
+            if local_state is not None and local_state.zone == zone:
+                state: EpisodeState | None = local_state
+                effect: EpisodeEffect | None = local_effect
+                candidate_authorization: TraversalAuthorization | None = authorization
+            elif bridged_by_zone is not None and zone in bridged_by_zone:
+                state, effect, candidate_authorization = bridged_by_zone[zone]
+            else:
+                state = None
+                effect = None
+                candidate_authorization = None
             calibration = POLICY_CALIBRATIONS[belief_after.profile_name]
             below_since = self._filters[zone].threshold_crossed_at(
                 before,
@@ -2031,6 +2116,7 @@ class ZoneModelEngine:
             and filter_.state.occupancy_evidence.retains(
                 self._policies[zone].state.activation_at,
                 self._policies[zone].state.activation_episode_id,
+                self._policies[zone].state.activation_reason,
             )
         )
 
@@ -2187,6 +2273,39 @@ class ZoneModelEngine:
                     source.node_id, target.node_id,
                 ):
                     raise ValueError("Selected-path audit source is incompatible")
+        if row.traversal_reason == "early_arrival_bridge":
+            if (
+                row.node_id is None or row.episode_id is None
+                or len(row.evidence_ids) != 2
+                or len(set(row.evidence_ids)) != 2
+                or row.episode_id not in row.evidence_ids
+                or row.local_evidence_kind not in {
+                    "positive", "correlated_positive",
+                }
+                or not row.local_trustworthy or not row.authorization_authorized
+                or row.count_zero or row.health_warning
+            ):
+                raise ValueError("Early-arrival bridge audit identity is incomplete")
+            target, created_at = self._episode_reference(
+                row.episode_id, episodes, frontier, exact=False, selected=True,
+            )
+            source_id = next(
+                key for key in row.evidence_ids if key != row.episode_id
+            )
+            source, source_at = self._episode_reference(
+                source_id, episodes, frontier, exact=False, selected=True,
+            )
+            if (
+                target.node_id != row.node_id or target.zone != row.zone
+                or source_at != row.event_at
+                or not (
+                    timedelta(0)
+                    <= (row.event_at - created_at)
+                    <= EARLY_ARRIVAL_BRIDGE_WINDOW
+                )
+                or not self._selected_step(source.node_id, target.node_id)
+            ):
+                raise ValueError("Early-arrival bridge audit target is incompatible")
         if row.traversal_reason == "supported_gap_acquisition":
             if (
                 row.node_id is None
@@ -2483,7 +2602,8 @@ class ZoneModelEngine:
                     at,
                     exact=False,
                     selected=policy.activation_reason in {
-                        "selected_path", "prediction_confirmed",
+                        "selected_path", "early_arrival_bridge",
+                        "prediction_confirmed",
                     },
                 )
                 physical_node = physical_nodes[state.node_id]
@@ -2516,6 +2636,43 @@ class ZoneModelEngine:
                     for source_id in authorization.selected_source_episode_ids:
                         self._episode_reference(
                             source_id, episodes, at, exact=False, selected=True,
+                        )
+                    continue
+                if policy.activation_reason == "early_arrival_bridge":
+                    authorization = TraversalAuthorization(
+                        state.node_id, policy.zone, policy.activation_episode_id,
+                        policy.activation_at, True, "early_arrival_bridge",
+                        track_confidence=policy.activation_track_confidence,
+                        path_node_ids=policy.activation_path_node_ids,
+                        provenance_kind=policy.activation_provenance_kind,
+                        selected_source_episode_ids=policy.activation_source_episode_ids,
+                    )
+                    source_state, source_at = self._episode_reference(
+                        authorization.selected_source_episode_ids[0],
+                        episodes, at, exact=False, selected=True,
+                    )
+                    if (
+                        interaction_episode
+                        or state.zone != policy.zone
+                        or not (
+                            timedelta(0)
+                            <= (policy.activation_at - created_at)
+                            <= EARLY_ARRIVAL_BRIDGE_WINDOW
+                        )
+                        or source_at != policy.activation_at
+                        or source_state.node_id != authorization.path_node_ids[-2]
+                        or any(
+                            node_id not in self._map.nodes
+                            for node_id in authorization.path_node_ids
+                        )
+                        or any(not self._selected_step(left, right)
+                            for left, right in zip(
+                                authorization.path_node_ids,
+                                authorization.path_node_ids[1:], strict=False,
+                            ))
+                    ):
+                        raise ValueError(
+                            "Early-arrival bridge activation is not episode-derived"
                         )
                     continue
                 expected_provenance = {
@@ -2604,6 +2761,11 @@ class ZoneModelEngine:
                             policy.activation_track_confidence is not None
                             or len(path) != 1
                             or source_states
+                            or any(
+                                source.episode_id == policy.activation_episode_id
+                                and source.bridge_eligible
+                                for source in snapshot.selected_sources
+                            )
                         )
                     )
                     or (

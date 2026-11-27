@@ -172,6 +172,9 @@ def _wire_visit(visit: SelectedVisit) -> dict[str, object]:
         "node_id": visit.node_id, "zone": visit.zone,
         "episode_id": visit.episode_id, "at": visit.at.isoformat(),
         "kind": visit.kind, "branch_active": visit.branch_active,
+        "bridged_at": (
+            None if visit.bridged_at is None else visit.bridged_at.isoformat()
+        ),
     }
 
 
@@ -192,6 +195,7 @@ def _wire(
         "node_id": source.node_id, "episode_id": source.episode_id,
         "at": None if source.at is None else source.at.isoformat(),
         "origin": source.origin, "consumed": source.consumed,
+        "bridge_eligible": source.bridge_eligible,
     } for source in sources]
     return raw_paths, raw_sources
 

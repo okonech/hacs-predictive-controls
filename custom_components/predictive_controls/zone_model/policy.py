@@ -13,6 +13,7 @@ from typing import Any
 
 from .prediction import PredictionLease
 from .types import (
+    EARLY_ARRIVAL_BRIDGE_WINDOW,
     CountConflictState,
     EpisodeEffect,
     EpisodeState,
@@ -403,7 +404,9 @@ class ZonePolicy:
         evidence = belief_after.occupancy_evidence
         retained_endpoint_hold = retained_endpoint_hold or bool(
             provenance == "evidence" and evidence is not None
-            and evidence.retains(activation_at, activation_episode_id)
+            and evidence.retains(
+                activation_at, activation_episode_id, activation_reason,
+            )
         )
         if self._state.retained_endpoint_hold and not retained_endpoint_hold:
             below_threshold_since = max(
@@ -463,7 +466,6 @@ class ZonePolicy:
         elif phase == "predicted":
             pending = None
             if trustworthy and episode_id is not None:
-                reason = "prediction_confirmed"
                 phase = "active"
                 provenance = "evidence"
                 prediction_expires_at = None
@@ -472,12 +474,27 @@ class ZonePolicy:
                 prediction_support = None
                 activation_episode_id = episode_id
                 activation_at = at
-                activation_reason = "prediction_confirmed"
-                activation_track_confidence = None
-                assert local_state is not None
-                activation_path_node_ids = (local_state.node_id,)
-                activation_provenance_kind = "prediction_confirmation"
-                activation_source_episode_ids = ()
+                if (
+                    authorization is not None
+                    and authorization.reason == "early_arrival_bridge"
+                    and authorization_valid
+                ):
+                    reason = "early_arrival_bridge"
+                    activation_reason = "early_arrival_bridge"
+                    activation_track_confidence = authorization.track_confidence
+                    activation_path_node_ids = authorization.path_node_ids
+                    activation_provenance_kind = authorization.provenance_kind
+                    activation_source_episode_ids = self._source_episode_ids(
+                        authorization
+                    )
+                else:
+                    reason = "prediction_confirmed"
+                    activation_reason = "prediction_confirmed"
+                    activation_track_confidence = None
+                    assert local_state is not None
+                    activation_path_node_ids = (local_state.node_id,)
+                    activation_provenance_kind = "prediction_confirmation"
+                    activation_source_episode_ids = ()
                 dedup = self._remember_episode(dedup, episode_id, at)
             elif local_state is not None and local_state.last_event_at == at:
                 active_after = False
@@ -566,7 +583,9 @@ class ZonePolicy:
 
         retained_endpoint_hold = retained_endpoint_hold or bool(
             evidence is not None
-            and evidence.retains(activation_at, activation_episode_id)
+            and evidence.retains(
+                activation_at, activation_episode_id, activation_reason,
+            )
         )
         held = bool(
             retained_endpoint_hold
@@ -881,6 +900,24 @@ class ZonePolicy:
                     and state.status != "clearing")
             ):
                 return False
+        elif (
+            authorization is not None
+            and authorization.reason == "early_arrival_bridge"
+        ):
+            authorization.__post_init__()
+            if (
+                state is None
+                or state.status != "asserted"
+                or state.started_at is None
+                or state.last_event_at is None
+                or not (state.started_at <= state.last_event_at <= at)
+                or not (
+                    timedelta(0)
+                    <= (at - state.started_at)
+                    <= EARLY_ARRIVAL_BRIDGE_WINDOW
+                )
+            ):
+                return False
         return bool(
             state is not None
             and authorization is not None
@@ -978,7 +1015,7 @@ class ZonePolicy:
             return ()
         if authorization.settled_handoff is not None:
             return (authorization.settled_handoff.source_episode_id,)
-        if authorization.reason == "selected_path":
+        if authorization.reason in {"selected_path", "early_arrival_bridge"}:
             return authorization.selected_source_episode_ids
         return tuple(token.episode_id for token in authorization.source_tokens)
 

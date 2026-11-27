@@ -78,7 +78,7 @@ try {
         const decoded = decodeStatus(status);
         const diagnostics = decoded.occupancy_diagnostics;
         assert.equal(diagnostics.selected_paths_error, undefined, name);
-        assert.equal(diagnostics.selected_path_version, 2, name);
+        assert.equal(diagnostics.selected_path_version, 3, name);
         assert.deepEqual(diagnostics.selected_paths, status.occupancy_diagnostics.selected_paths, 'Source decoder preserves real occurrence/provenance records');
         const projection = projectPaths(map, diagnostics, decoded.expected_occupants);
         assert.equal(projection.state, 'selected', `${name}: ${projection.message}`);
@@ -143,7 +143,7 @@ try {
         // Deliberate corruption is confined to copies at the consumer boundary;
         // these are NOT claimed to be output of the valid runtime producer.
         for (const [message, corrupt] of [
-            [/selected_path_version/, s => { s.occupancy_diagnostics.selected_path_version = 1; }],
+            [/selected_path_version/, s => { s.occupancy_diagnostics.selected_path_version = 2; }],
             [/overlap routes/, s => { delete s.occupancy_diagnostics.selected_paths.find(p => p).branch_routes; }],
         ]) {
             current = structuredClone(frame.status); corrupt(current);

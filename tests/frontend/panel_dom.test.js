@@ -65,7 +65,7 @@ function entitiesWire() {
 }
 
 function visit(id, overrides = {}) {
-    return { node_id: id, zone: id, episode_id: `${id}:1`, at: "2026-09-16T00:00:00Z", kind: "positive", branch_active: true, ...overrides };
+    return { node_id: id, zone: id, episode_id: `${id}:1`, at: "2026-09-16T00:00:00Z", kind: "positive", branch_active: true, bridged_at: null, ...overrides };
 }
 
 function pathWire(route = [visit("a"), visit("b"), visit("c")], overrides = {}) {
@@ -84,7 +84,7 @@ function statusWire(overrides = {}) {
         transition_counts: { a: { b: 7 }, b: { c: 3 } },
         ...overrides,
         occupancy_diagnostics: {
-            model: "zone_belief", expected_occupants: count, unsupported_count: null, selected_path_version: 2,
+            model: "zone_belief", expected_occupants: count, unsupported_count: null, selected_path_version: 3,
             beliefs: Object.fromEntries(ids.map(id => [id, id === "e" ? 0.99 : 0.8])),
             // Presence styling must not depend on the policy being active.
             policy: Object.fromEntries(ids.map(id => [id, { active: id === "c", profile: "stay_presence" }])),

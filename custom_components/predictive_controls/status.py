@@ -5,7 +5,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta
 from typing import Any
 
-from .zone_model.selected_paths import SelectedPath
+from .zone_model.selected_paths import SELECTED_PATH_VERSION, SelectedPath
 from .zone_model.types import ReliabilityWarningOccurrence, require_utc
 
 
@@ -156,7 +156,7 @@ def tracker_diagnostics_payload(diagnostics: Any) -> dict[str, Any]:
         "requested_occupants": diagnostics.requested_occupants,
         "unsupported_count": diagnostics.unsupported_count,
         "beliefs": dict(diagnostics.beliefs),
-        "selected_path_version": 2,
+        "selected_path_version": SELECTED_PATH_VERSION,
         "selected_paths": [
             None if path is None else selected_path_payload(path)
             for path in diagnostics.selected_paths

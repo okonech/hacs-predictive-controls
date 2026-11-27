@@ -31,7 +31,7 @@ from .profiles import (
     build_physical_nodes,
     profile_assignment_for_node,
 )
-from .selected_paths import decode_paths, decode_sources
+from .selected_paths import SELECTED_PATH_VERSION, decode_paths, decode_sources
 from .types import (
     PREDICTION_MATURITY_PROBABILITY,
     PREDICTION_MATURITY_SUPPORT,
@@ -168,7 +168,7 @@ def _target_map_fingerprint_payload(
         payload["impossible_cadence_preservation_version"] = 1
         payload["supported_gap_acquisition_version"] = 1
         payload["settled_endpoint_release_version"] = 1
-        payload["selected_path_version"] = 2
+        payload["selected_path_version"] = SELECTED_PATH_VERSION
         payload["presence_gated_departure_version"] = 1
         payload["occupancy_evidence_version"] = 3
         payload["selected_prediction_execution_version"] = 1

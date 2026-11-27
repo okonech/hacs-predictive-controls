@@ -15,15 +15,99 @@ now embeds the user-approved November3 reciprocal Foyer/Guest adjacency and
 passes: Guest acquires via Dining->Foyer->Guest at00:05:03 and stays ON. Package
 behavior is unchanged by that configuration correction. November7 read-only
 diagnostics confirm the reciprocal adjacency is loaded; no agent live load occurred.
-**Current local validation passed (2026-11-16):**3568 Python tests,
-100% statement and branch coverage (8534 statements/3308 branches); distinct90
-incident and309 frontend cases pass. Ruff, strict mypy185 files, TypeScript,
-shipped build/freshness, independent source review, standalone100-event gates
-and100 opted-in unique-forward public-ON measurements pass unchanged limits.
-Qualified-residency verification, optional manual-OFF policy and default-off
-unique-forward prelighting are implemented locally, not deployed.
+**Current local validation passed (2026-11-27):** 3585 Python tests,
+100% statement and branch coverage (8699 statements/3396 branches); distinct 92
+incident and 311 frontend cases pass. Ruff, strict mypy (189 source files),
+TypeScript, shipped build/freshness (`351492`-byte panels / `7280`-byte
+helpers), independent code review (both findings resolved and regression-tested),
+and standalone 100-event performance benchmarks pass unchanged limits.
+Qualified-residency verification, optional manual-OFF policy, default-off
+unique-forward prelighting, and bounded early-arrival two-hop bridging
+(`selected_path_version: 3`) are implemented locally, not deployed.
 [Section 19.0](#current-local-conformance) distinguishes current results from
-historical green. No deployment, live restart or physical actuation is claimed.
+historical green. No deployment, live restart, or physical actuation is claimed.
+
+### Approved early-arrival two-hop bridging amendment - 2026-11-27
+
+Resolved the 2026-11-26 (~22:30–22:35 EST / `2026-11-27T03:29Z`–`03:36Z`)
+kitchen overhead lighting incident in which two-hop out-of-order arrivals
+(`kitchen` 4.174s before `dining_room`, and `foyer` 0.712s before
+`dining_room`) were rejected as `unsupported_jump` and never retroactively
+bridged, causing the kitchen light to turn off twice while Shaila remained
+continuously detected on kitchen mmWave. This amendment supersedes conflicting
+parts of `REQ-PATH-006`, `REQ-PATH-007`, `REQ-PATH-008`, `REQ-PATH-009`,
+`REQ-PATH-STATE-002`, and `REQ-DIAG-011` where they preclude bounded
+retroactive bridging of an already-observed 2-hop target arrival. All frozen
+historical incident oracles remain unchanged. Implementation and complete local
+validation pass; [Section 19.0](#current-local-conformance) records the exact
+red/green replay, boundary controls, independent code-review fixes, and
+benchmark results. The completed temporary working spec has been removed;
+[the kitchen incident regression](tests/incidents/test_inc_2026_11_27_0329z_out_of_order_bridge_rejection.py)
+is retained permanently.
+
+- **REQ-PATH-006 amendment (early-arrival two-hop bridging):** Preserve
+  strict rejection at `t_T` when an intermediate `M` has not yet been observed:
+  no speculative visit, target ON, or prediction is emitted at `t_T`, and
+  `unsupported_jump` still records normally. When a fresh noninteraction
+  positive or correlated target `T` fails direct selection with
+  `unsupported_jump` under positive authoritative count (`origin in ("ordinary",
+  "correlated")`, unconsumed, non-expired, uncovered), mark its `SelectedSource`
+  with `bridge_eligible=True`. Any subsequent selection, confirmation,
+  `prediction_confirmed` / legacy authorization, clear, unavailable transition,
+  health or cadence degradation, history eviction, or `count == 0` revokes
+  `bridge_eligible` irreversibly. When a real noninteraction intermediate `M`
+  (`S -> M -> T` with `T.zone != M.zone`, `T.zone != S.zone`, and `T` not
+  directly adjacent to `S`) is selected at `t_M` on a slot whose pre-`M` causal
+  instant satisfies `source.causal_at <= t_T <= t_M` and
+  `t_M - t_T <= EARLY_ARRIVAL_BRIDGE_WINDOW` (`timedelta(seconds=10)`), and `T`
+  remains currently known-ON on the exact same `episode_id` (not clearing,
+  unavailable, health-degraded, or cadence-degraded) with `bridge_eligible=True`,
+  retroactively bridge `M -> T` in canonical `(t_T, node_id)` order
+  (`bridge_all_ordered`, capped to `_LIMIT = 4` bridged candidates per `M`
+  arrival before authorization, preserving displaced targets as bounded
+  `branch_routes` overlap tips). Each bridged visit records `at = t_T` and
+  `bridged_at = t_M` (`causal_at = bridged_at or at`), authorizes `T` with
+  `reason="early_arrival_bridge"` and `provenance_kind="early_arrival_bridge"`,
+  promotes an existing `phase == "predicted"` policy cleanly to
+  `phase == "active"` when `t_M < prediction_expires_at` (or expires then
+  acquires at `t_M == prediction_expires_at`), clears `T`'s active
+  `unsupported_jump` diagnostic at `t_M`, marks `M`'s occupancy-evidence
+  resolution as `"direct_departure"`, and evaluates affected zone policies in a
+  single pass without duplicates. Same-zone multi-target bridging updates
+  `generation_episode_id` and `evidence.latest` without regressing `latest.at`.
+  Bridging never cascades across 3+ hops (`T` cannot serve as a bridged
+  predecessor in the same or later bridged hops), never applies to startup
+  levels (`origin="none"`), and never applies when `T` or `M` is an interaction.
+- **REQ-PATH-009 amendment (bridged occupancy-hold retention):**
+  `OccupancyEvidence.retains(activation_at, episode_id, activation_reason=None)`
+  evaluates bridge-skew tolerance against the current activation's persisted
+  `activation_reason == "early_arrival_bridge"` rather than immutable initial
+  `authorization_reason`, so repeated bridged re-acquisitions over a surviving
+  occupancy-evidence record retain endpoint hold after `T` clears while
+  remaining the slot endpoint.
+- **REQ-PATH-STATE-002 amendment (selected-path schema v3):** Increment
+  `selected_path_version` from `2` to `3`, retaining Store 7 / v4; old v2
+  inference snapshots are rejected atomically before decode. Add
+  `SelectedVisit.bridged_at: datetime | None = None` (`causal_at = bridged_at
+  or at`) and `SelectedSource.bridge_eligible: bool = False`. Enforce dual
+  chronology (`at` and `causal_at`), `0 <= bridged_at - at <= 10s`, sibling
+  `bridged_at` equality in `visits`, non-bridged predecessors on `route` and
+  `branch_routes`, no `bridged_at` on interaction visits, and the root-bridged
+  eviction invariant: a bridged visit at index `0` of `route` or `branch_routes`
+  is permitted only when `len(visits) == 4`, the visit is not in `visits[1:]`,
+  and `item.causal_at <= visits[0].causal_at` (allowing genuine branches from
+  an already-evicted bridged prefix while rejecting unevicted or forged root
+  bridges). Reject `bridge_eligible=True` atomically if `origin` is invalid,
+  consumed, expired, covered, or `count == 0`.
+- **REQ-DIAG-011 amendment (diagnostics and frontend v3):** Diagnostics expose
+  `selected_path_version: 3`, `bridged_at` on visits, and `selected_sources`
+  with `bridge_eligible`. Frontend `decoders.ts` and `paths.ts` enforce
+  matching v3 validation (`EARLY_ARRIVAL_BRIDGE_WINDOW_US = 10_000_000`,
+  `causalInstant`, `compareVisits` 1:1 parity with Python `_visit_key`,
+  root-bridged eviction invariant, dual chronology, `decodeSelectedSources`),
+  and reject malformed or v2 selection payloads atomically without hiding
+  usable belief/policy state. Deploy matching backend and panel bundles and
+  reload the browser.
 
 ### Approved opt-in unique-forward prelighting - 2026-11-16
 
@@ -2669,7 +2753,83 @@ references remain in [Section 19.5](#deferred-operational-obligations) and
 
 <a id="current-local-conformance"></a>
 
-### 19.0 Current local conformance - 2026-11-16
+### 19.0 Current local conformance - 2026-11-27
+
+**PASS, local implementation only.** Early-arrival two-hop bridging
+(`selected_path_version: 3`, retaining Store 7 / v4) resolves out-of-order
+2-hop arrivals where an adjacent target `T` detects before intermediate `M`
+within `EARLY_ARRIVAL_BRIDGE_WINDOW = timedelta(seconds=10)`. At `t_T`, `T` is
+still rejected with `unsupported_jump` (no speculative ON, visit, or
+prediction) and flagged `bridge_eligible=True` on its `SelectedSource`. When a
+real noninteraction `M` is selected at `t_M` on a slot with
+`source.causal_at <= t_T <= t_M` and `t_M - t_T <= 10s` while `T` remains
+currently known-ON on the exact same `episode_id` without clearing,
+unavailability, health degradation, or cadence degradation, `M -> T` bridges
+canonically (`bridge_all_ordered`, sorted by `(t_T, node_id)`, capped at
+`_LIMIT = 4`, preserving displaced targets as bounded `branch_routes` tips)
+with `reason="early_arrival_bridge"` /
+`provenance_kind="early_arrival_bridge"`, `SelectedVisit.bridged_at = t_M`
+(`causal_at = bridged_at or at`), clean `phase == "predicted"` promotion,
+active `unsupported_jump` clearance, and `"direct_departure"` resolution on
+`M`. Repeated bridge re-acquisitions over a surviving `OccupancyEvidence`
+record retain endpoint hold by checking current `activation_reason ==
+"early_arrival_bridge"`, and v3 persistence/diagnostics/frontend decoders
+accept branching from an already-evicted bridged root while atomically
+rejecting unevicted/forged root bridges and legacy v2 snapshots.
+
+The [permanent kitchen incident replay](tests/incidents/test_inc_2026_11_27_0329z_out_of_order_bridge_rejection.py)
+retains the exact captured timestamps, 31-node map, and count-2 timeline from
+approved read-only Homelab evidence (`tmp/hist-corridor-all.json`,
+`tmp/hist-kitchen-raw.json`, and `home-assistant/predictive-controls-map.yaml`).
+Both reported kitchen light-off windows (`03:32:27.209803Z` and
+`03:35:33.422257Z`) stemmed from the same root cause: `kitchen` arrived
+`4.174s` before `dining_room` (`03:29:53.902250Z` vs `03:29:58.076092Z`), and
+`foyer` later arrived `0.712s` before `dining_room` (`03:32:37.009127Z` vs
+`03:32:37.721431Z`), so `kitchen` was rejected as `unsupported_jump` and never
+bridged when `dining_room` fired, leaving kitchen without a selected path or
+occupancy hold. The cheapest disproof would have been a live `kitchen`
+selected-path admission or `early_arrival_bridge` authorization at
+`03:29:58.076092Z` followed by an unrelated automation/hardware OFF; live
+diagnostics and audit evidence showed `kitchen` never activated via Predictive
+Controls at `03:29:58Z` and held an active `unsupported_jump` warning while raw
+mmWave stayed ON continuously.
+
+The exact command
+`.venv/bin/pytest -n 0 --no-cov -q tests/incidents/test_inc_2026_11_27_0329z_out_of_order_bridge_rejection.py`
+failed before implementation (`1 failed`), specifically
+`AssertionError: ('Kitchen must activate when dining_room bridges the 4.174s early arrival', {'activation_provenance': None, 'evidence_ids': [], 'explanation': 'inactive_below_on', 'normal_policy_active': False, ...})`,
+then passed after implementation with exact kitchen active edges
+`[03:29:58.076092Z True, 03:44:15Z False]` (staying ON across both
+`dining_room` releases at `03:32:27.209803Z` and `03:35:33.422257Z`) and clean
+`foyer` bridging at `03:32:37.721431Z`.
+
+| Executed gate | Completed result |
+| --- | --- |
+| Exact incident replay and focused bridge/occupancy unit tests | 88 passed, 4.60s (`test_early_arrival_bridge_unit.py`, `test_occupancy_evidence.py`, `test_inc_2026_11_27_0329z_out_of_order_bridge_rejection.py`); all positive/negative boundary invariants, multi-target overflow, `predicted` promotion, restore, evicted-prefix branching, and repeated-bridge hold retention |
+| Explicit `.venv/bin/pytest -n 2 --no-cov -q tests -k 'test_inc_'` | 92 passed, 131.27s; zero skips; all historical incident oracles unchanged |
+| Full `.venv/bin/pytest -n 2 -q` | 3585 passed, 1205.41s; fresh 100.00% statement and branch coverage (8699 statements / 3396 branches; zero missing / zero partial; no exclusions added) |
+| Repository Ruff / strict mypy | Pass (`.venv/bin/ruff check .`, `.venv/bin/mypy custom_components tests benchmarks` across 189 source files) |
+| `mise exec -- npm run check:frontend` / `npm run test:frontend` | 311 passed, 0 failed (3649.59ms); `tsc --noEmit` clean; verified shipped bundles `panel.js` / `panel-v0.2.6.js` (`351492` bytes) and `panel_helpers.js` (`7280` bytes) |
+| Standalone `.venv/bin/python benchmarks/occupancy_performance.py --events 100` | Pass (`"passed": true`); core count=2 `p50/p95/p99/max = 3.173/3.311/3.617/4.902ms` (byte-stable persistence); 11 positive fast-path workloads 100/100, worst `p99/max = 3.094813/3.52602ms`; negative `rejected_jump` 100/100 with zero ON, `p99/max = 2.488138/2.578497ms`; timers `pending_expiry` `0.225138/0.232378ms`, `unsupported_on_health_deadline` `1.14631/1.171049ms` |
+| Independent final read-only code review (`code-review`) | Two real edge-case bugs identified (branching from an evicted bridged prefix rejected by v3 validator; repeated bridge occupancy-hold retention checked immutable `authorization_reason` instead of current `activation_reason`); both fixed, regression-tested (Python + JS), and re-verified across all gates |
+
+Performance ran standalone without coverage or concurrent workers on the shared
+Linux VM (Python 3.12.16, Node 26.4.0 via `mise`). Exactly three adversarial
+working-spec hardening passes, independent read-only final code review,
+canonical reconciliation, and working-spec deletion are complete.
+
+**Deployment remains separate:** install matching backend code and compiled
+frontend panel bundles (`panel.js`, `panel-v0.2.6.js`, `panel_helpers.js`)
+together, restart Home Assistant, and hard-reload the browser so the v3
+selected-path decoder matches the v3 backend wire payload. Preserve original
+inference/learning backups; bumping `selected_path_version` from `2` to `3`
+cold-starts inference atomically without altering user configuration or
+`homelab` automations/map. Rollback restores the prior matching backend and
+panel bundle (never force a v2 snapshot through a v3 fingerprint or vice
+versa). No live deployment, restart, commit, push, or physical-light actuation
+occurred.
+
+#### Historical November 16 Local Qualification
 
 **PASS, local implementation only.** PRED010 adds default-off unique-forward
 prediction behind the existing public `active` entity. It requires a confirmed

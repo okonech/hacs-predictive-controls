@@ -9,6 +9,7 @@ import {
     decodeMap,
     decodeNode,
     decodeSelectedPaths,
+    decodeSelectedSources,
     decodeStatus,
     dictionary,
     finite,
@@ -28,11 +29,11 @@ import {
 } from "../../frontend/formatting.ts";
 import { moveNode, renameNode } from "../../frontend/map-helpers.ts";
 
-// Synthetic v2 premises: required bounded history/provenance replaces the old
+// Synthetic v3 premises: required bounded history/provenance replaces the old
 // optional-selected-history schema. Historical NON-selection fields stay optional.
 // Corruption/type/nonmutation assertions below retain their original purpose.
 function visit(node = "a", overrides = {}) {
-    return { node_id: node, zone: `z${node}`, episode_id: `${node}:1`, at: "2026-09-15T17:24:15Z", kind: "positive", branch_active: true, ...overrides };
+    return { node_id: node, zone: `z${node}`, episode_id: `${node}:1`, at: "2026-09-15T17:24:15Z", kind: "positive", branch_active: true, bridged_at: null, ...overrides };
 }
 
 function selected(overrides = {}) {
@@ -335,7 +336,7 @@ test("a supplied endpoint must agree with every field of the last route occurren
 
 test("malformed selected data is an explicit recoverable diagnostic error, not absent/empty authoritative data", () => {
     for (const invalid of [undefined, null, {}, "[]", [selected({ endpoint_eligible: "false" })]]) {
-        const result = decodeDiagnostics({ model: "zone_belief", selected_path_version: 2, selected_paths: invalid, beliefs: { za: 0.5 }, policy: { za: { active: false } } });
+        const result = decodeDiagnostics({ model: "zone_belief", selected_path_version: 3, selected_paths: invalid, beliefs: { za: 0.5 }, policy: { za: { active: false } } });
         assert.equal(typeof result.selected_paths_error, "string");
         assert.ok(result.selected_paths_error.length > 0);
         assert.equal(Object.hasOwn(result, "selected_paths"), false);
@@ -343,8 +344,8 @@ test("malformed selected data is an explicit recoverable diagnostic error, not a
         assert.deepEqual(result.policy, { za: { active: false } });
     }
     assert.deepEqual(decodeDiagnostics({}), {});
-    assert.deepEqual(decodeDiagnostics({ selected_path_version: 2, selected_paths: [] }), { selected_path_version: 2, selected_paths: [] });
-    assert.deepEqual(decodeDiagnostics({ selected_path_version: 2, selected_paths: [null] }), { selected_path_version: 2, selected_paths: [null] });
+    assert.deepEqual(decodeDiagnostics({ selected_path_version: 3, selected_paths: [] }), { selected_path_version: 3, selected_paths: [] });
+    assert.deepEqual(decodeDiagnostics({ selected_path_version: 3, selected_paths: [null] }), { selected_path_version: 3, selected_paths: [null] });
 });
 
 test("full current status shapes separate episodes, physical health, policy and selected endpoint coverage", () => {
@@ -355,7 +356,7 @@ test("full current status shapes separate episodes, physical health, policy and 
         transition_counts: { a: { b: 2.5 } },
         authoritative_count: { source: "sensor.people", accepted: 1, available: true },
         occupancy_diagnostics: {
-            model: "zone_belief", expected_occupants: 1, requested_occupants: 1, unsupported_count: null, selected_path_version: 2,
+            model: "zone_belief", expected_occupants: 1, requested_occupants: 1, unsupported_count: null, selected_path_version: 3,
             selected_paths: [selected({ route, endpoint: route[1], covered_node_ids: ["a", "b"], covered_zones: ["za", "zb"], eligible_node_ids: ["a", "b"] })],
             episodes: [{ node_id: "a", zone: "za", episode_id: "a:1", status: "asserted", reliability: 0.75, profile: "stay_presence" }],
             path_health: [{ node_id: "a", zone: "za", phase: "on", on_since: "2026-09-15T17:24:15Z", coverage_lost_at: null }],
@@ -524,7 +525,7 @@ test("cleanup uses the requested response counter and rejects invalid counts wit
 test("decoding selected and status specimens never mutates or silently normalizes source data", () => {
     const raw = {
         expected_occupants: 1, occupancy_diagnostics: {
-            selected_path_version: 2, selected_paths: [selected()], episodes: [{ node_id: "a", zone: "za", episode_id: "a:1" }],
+            selected_path_version: 3, selected_paths: [selected()], episodes: [{ node_id: "a", zone: "za", episode_id: "a:1" }],
             reliability_warnings: [warningWire()], beliefs: { za: 0.75 },
         }
     };
@@ -572,6 +573,162 @@ test("percentage formatting distinguishes unavailable values from a real zero pr
         assert.equal(formatPercent(value), expected);
     }
 });
+
+test("v3 bridged visits validate bridged_at bounds, kind, predecessor, and causal chronology", () => {
+    const t0 = "2026-11-27T03:29:50+00:00";
+    const t1 = "2026-11-27T03:29:53+00:00";
+    const t2 = "2026-11-27T03:29:58+00:00";
+    const m = visit("m", { zone: "zm", episode_id: `m:1:${t2}`, at: t2, bridged_at: null });
+    const t = visit("t", { zone: "zt", episode_id: `t:1:${t1}`, at: t1, bridged_at: t2 });
+    const s = visit("s", { zone: "zs", episode_id: `s:1:${t0}`, at: t0, bridged_at: null, branch_active: false });
+    const valid = selected({ route: [s, m, t], visits: [s, m, t], spatial_at: t2, endpoint: t, updated_at: t2 });
+    assert.deepEqual(decodeSelectedPaths([valid]), [valid]);
+
+    // Missing bridged_at key fails closed.
+    const missingKey = structuredClone(valid);
+    delete missingKey.route[2].bridged_at;
+    assert.throws(() => decodeSelectedPaths([missingKey]), Error);
+
+    // bridged_at < at fails.
+    const negativeSkew = visit("t", { zone: "zt", episode_id: `t:1:${t2}`, at: t2, bridged_at: t1 });
+    assert.throws(() => decodeSelectedPaths([selected({ route: [m, negativeSkew], visits: [m, negativeSkew], spatial_at: t1 })]), /bridge/);
+
+    // bridged_at - at > 10s fails.
+    const tooLate = "2026-11-27T03:30:03.000001+00:00";
+    const mLate = visit("m", { zone: "zm", episode_id: `m:1:${tooLate}`, at: tooLate, bridged_at: null });
+    const tLate = visit("t", { zone: "zt", episode_id: `t:1:${t1}`, at: t1, bridged_at: tooLate });
+    assert.throws(() => decodeSelectedPaths([selected({ route: [mLate, tLate], visits: [mLate, tLate], spatial_at: tooLate })]), /bridge/);
+
+    // interaction visit cannot be bridged.
+    const bridgedInteraction = visit("t", { zone: "zt", episode_id: `t:1:${t1}`, at: t1, kind: "interaction", bridged_at: t2 });
+    assert.throws(() => decodeSelectedPaths([selected({ route: [m, bridgedInteraction], visits: [m, bridgedInteraction], spatial_at: t2 })]), /bridge/);
+
+    // Bridged visit at index 0 when route length < 4 fails unless evicted from full history.
+    assert.throws(() => decodeSelectedPaths([selected({ route: [t], visits: [t], spatial_at: t2 })]), /bridge/i);
+    const n2 = visit("n2", { zone: "zn2", episode_id: "n2:1:2026-11-27T03:29:59+00:00", at: "2026-11-27T03:29:59+00:00" });
+    const n3 = visit("n3", { zone: "zn3", episode_id: "n3:1:2026-11-27T03:30:00+00:00", at: "2026-11-27T03:30:00+00:00" });
+    const n4 = visit("n4", { zone: "zn4", episode_id: "n4:1:2026-11-27T03:30:01+00:00", at: "2026-11-27T03:30:01+00:00" });
+    const n5 = visit("n5", { zone: "zn5", episode_id: "n5:1:2026-11-27T03:30:02+00:00", at: "2026-11-27T03:30:02+00:00" });
+    const evicted = selected({ route: [t, n2, n3, n4], visits: [t, n2, n3, n4], spatial_at: n4.at, endpoint: n4, updated_at: n4.at });
+    assert.deepEqual(decodeSelectedPaths([evicted]), [evicted]);
+
+    // Branching from an evicted bridged prefix produces a shorter route [t, n5] with full visits [n2, n3, n4, n5].
+    const n2Off = { ...n2, branch_active: false };
+    const n3Off = { ...n3, branch_active: false };
+    const branchedFromEvicted = selected({
+        route: [t, n5],
+        visits: [n2Off, n3Off, n4, n5],
+        branch_routes: [[t, n2Off, n3Off, n4]],
+        spatial_at: n5.at,
+        endpoint: n5,
+        updated_at: n5.at,
+    });
+    assert.deepEqual(decodeSelectedPaths([branchedFromEvicted]), [branchedFromEvicted]);
+
+    // Forged route opening with bridged visit still in visits[1:] or newer than visits[0] must fail.
+    assert.throws(() => decodeSelectedPaths([selected({
+        route: [t, n2, n3],
+        visits: [m, t, n2, n3],
+        spatial_at: n3.at,
+        endpoint: n3,
+        updated_at: n3.at,
+    })]), /bridge/i);
+    const early0 = visit("e0", { zone: "ze0", episode_id: `e0:1:${t0}`, at: t0, branch_active: false });
+    const early1 = visit("e1", { zone: "ze1", episode_id: "e1:1:2026-11-27T03:29:51+00:00", at: "2026-11-27T03:29:51+00:00", branch_active: false });
+    const early2 = visit("e2", { zone: "ze2", episode_id: "e2:1:2026-11-27T03:29:52+00:00", at: "2026-11-27T03:29:52+00:00", branch_active: false });
+    assert.throws(() => decodeSelectedPaths([selected({
+        route: [t, n5],
+        visits: [early0, early1, early2, n5],
+        spatial_at: n5.at,
+        endpoint: n5,
+        updated_at: n5.at,
+    })]), /bridge/i);
+
+    // Bridged visit preceded by another bridged visit fails.
+    const tChain = visit("u", { zone: "zu", episode_id: `u:1:${t1}`, at: t1, bridged_at: t2 });
+    assert.throws(() => decodeSelectedPaths([selected({ route: [m, t, tChain], visits: [m, t, tChain], spatial_at: t2 })]), /bridge/i);
+
+    // Bridged visit whose predecessor is in the same zone fails.
+    const sameZone = visit("t", { zone: "zm", episode_id: `t:1:${t1}`, at: t1, bridged_at: t2 });
+    assert.throws(() => decodeSelectedPaths([selected({ route: [m, sameZone], visits: [m, sameZone], spatial_at: t2 })]), /bridge/i);
+
+    // Bridged visit whose predecessor timestamp disagrees with bridged_at fails.
+    const wrongPredTime = visit("m", { zone: "zm", episode_id: `m:1:${t0}`, at: t0, bridged_at: null });
+    assert.throws(() => decodeSelectedPaths([selected({ route: [wrongPredTime, t], visits: [wrongPredTime, t], spatial_at: t2 })]), /bridge/i);
+
+    // Bridged visit in history whose predecessor causal instant disagrees fails.
+    const earlier = visit("e", { zone: "ze", episode_id: `e:1:${t0}`, at: t0, bridged_at: null, branch_active: false });
+    assert.throws(() => decodeSelectedPaths([selected({ route: [m, t], visits: [earlier, t], spatial_at: t2 })]), /bridge/i);
+});
+
+test("v3 decodeSelectedSources validates exact keys, origin invariants, and atomic diagnostic failure", () => {
+    const t1 = "2026-11-27T03:29:53+00:00";
+    const t2 = "2026-11-27T03:29:58+00:00";
+    const validSources = [
+        { node_id: "a", episode_id: null, at: null, origin: "none", consumed: false, bridge_eligible: false },
+        { node_id: "b", episode_id: `b:1:${t1}`, at: t1, origin: "ordinary", consumed: false, bridge_eligible: true },
+        { node_id: "c", episode_id: `c:1:${t1}`, at: t1, origin: "ordinary", consumed: true, bridge_eligible: false },
+        { node_id: "d", episode_id: `d:1:${t2}`, at: t2, origin: "correlated", consumed: true, bridge_eligible: true },
+        { node_id: "e", episode_id: `e:1:${t2}`, at: t2, origin: "interaction", consumed: true, bridge_eligible: false },
+    ];
+    assert.deepEqual(decodeSelectedSources(freeze(validSources)), validSources);
+
+    // Reject duplicate node_id, extra/missing keys, invalid origin combinations, and mismatched episode_id.
+    for (const bad of [
+        [validSources[0], validSources[0]],
+        [{ ...validSources[0], extra: 1 }],
+        [{ node_id: "a", episode_id: null, at: null, origin: "none", consumed: false }],
+        [{ ...validSources[0], consumed: true }],
+        [{ ...validSources[0], bridge_eligible: true }],
+        [{ ...validSources[0], episode_id: `a:1:${t1}`, at: t1 }],
+        [{ node_id: "b", episode_id: `b:1:${t1}`, at: t1, origin: "ordinary", consumed: true, bridge_eligible: true }],
+        [{ node_id: "d", episode_id: `d:1:${t2}`, at: t2, origin: "correlated", consumed: false, bridge_eligible: true }],
+        [{ node_id: "e", episode_id: `e:1:${t2}`, at: t2, origin: "interaction", consumed: true, bridge_eligible: true }],
+        [{ node_id: "b", episode_id: `other:1:${t1}`, at: t1, origin: "ordinary", consumed: false, bridge_eligible: true }],
+        [{ node_id: "b", episode_id: `b:1:${t2}`, at: t1, origin: "ordinary", consumed: false, bridge_eligible: true }],
+    ]) {
+        assert.throws(() => decodeSelectedSources(bad), Error);
+    }
+
+    // Valid v3 diagnostics with selected_sources succeeds.
+    const ok = decodeDiagnostics({
+        selected_path_version: 3,
+        selected_paths: [selected()],
+        selected_sources: validSources,
+        beliefs: { za: 0.7 },
+        policy: { za: { active: true } },
+    });
+    assert.equal(ok.selected_path_version, 3);
+    assert.deepEqual(ok.selected_sources, validSources);
+    assert.equal(ok.selected_paths_error, undefined);
+
+    // Atomic fail-closed: valid selected_paths + invalid selected_sources drops all three v3 fields.
+    const failed = decodeDiagnostics({
+        selected_path_version: 3,
+        selected_paths: [selected()],
+        selected_sources: [{ ...validSources[0], consumed: true }],
+        beliefs: { za: 0.7 },
+        policy: { za: { active: true } },
+    });
+    assert.equal(typeof failed.selected_paths_error, "string");
+    assert.equal(Object.hasOwn(failed, "selected_path_version"), false);
+    assert.equal(Object.hasOwn(failed, "selected_paths"), false);
+    assert.equal(Object.hasOwn(failed, "selected_sources"), false);
+    assert.deepEqual(failed.beliefs, { za: 0.7 });
+    assert.deepEqual(failed.policy, { za: { active: true } });
+
+    // v2 payload fails closed without exposing selected_sources or selected_paths.
+    const v2 = decodeDiagnostics({
+        selected_path_version: 2,
+        selected_paths: [selected()],
+        selected_sources: validSources,
+    });
+    assert.match(v2.selected_paths_error, /selected_path_version/);
+    assert.equal(Object.hasOwn(v2, "selected_path_version"), false);
+    assert.equal(Object.hasOwn(v2, "selected_paths"), false);
+    assert.equal(Object.hasOwn(v2, "selected_sources"), false);
+});
+
 
 test("escaping protects user and server strings including quotes in attributes", () => {
     assert.equal(escapeHtml('<script title="x" data-q=\'y\'>&'), "&lt;script title=&quot;x&quot; data-q=&#39;y&#39;&gt;&amp;");

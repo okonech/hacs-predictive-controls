@@ -62,7 +62,7 @@ export function projectPaths(map: PredictiveMap, diagnostics: Diagnostics | unde
     }
     const paths = diagnostics.selected_paths;
     const counts = [snapshotCount, diagnostics.expected_occupants].filter(v => v !== undefined);
-    if (diagnostics.selected_path_version !== 2 || !paths || paths.length > 2 || diagnostics.unsupported_count || counts.some(count => !validCount(count) || count !== paths.length)) {
+    if (diagnostics.selected_path_version !== 3 || !paths || paths.length > 2 || diagnostics.unsupported_count || counts.some(count => !validCount(count) || count !== paths.length)) {
         result.state = 'unavailable'; result.message = 'Selected paths unavailable: inconsistent snapshot count'; return result;
     }
     const validVisit = (visit: Visit): boolean => Object.hasOwn(map.nodes, visit.node_id) && (map.nodes[visit.node_id]?.zone || visit.node_id) === visit.zone;

@@ -30,7 +30,7 @@ function mapWire() {
 }
 
 function visit(node, overrides = {}) {
-    return { node_id: node, zone: `z${node}`, episode_id: `${node}:1`, at: "2026-09-16T00:00:00Z", kind: "positive", branch_active: true, ...overrides };
+    return { node_id: node, zone: `z${node}`, episode_id: `${node}:1`, at: "2026-09-16T00:00:00Z", kind: "positive", branch_active: true, bridged_at: null, ...overrides };
 }
 
 function path(nodes = ["a", "b", "c"], overrides = {}) {
@@ -46,7 +46,7 @@ function diagnosticsWire(paths = [path()]) {
     return {
         model: "zone_belief",
         expected_occupants: paths.length,
-        selected_path_version: 2,
+        selected_path_version: 3,
         selected_paths: paths,
         episodes: [...current.values()].map(v => ({ node_id: v.node_id, zone: v.zone, episode_id: v.episode_id, status: "asserted" })),
         // status.py publishes no episode_id in path_health. Generation comes only
@@ -241,7 +241,7 @@ test("zero occupants and present empty selection never fall back to historical p
 });
 
 test("explicit empty selection without an available count still means no selected paths, not legacy", () => {
-    const wire = { ...legacyWire(), selected_path_version: 2, selected_paths: [] };
+    const wire = { ...legacyWire(), selected_path_version: 3, selected_paths: [] };
     const { result } = project(wire);
     assert.equal(result.state, "selected");
     assert.equal(result.message, "No selected paths");
@@ -311,7 +311,7 @@ test("unsupported or inconsistent finite counts make selection unavailable witho
 
 test("malformed present selection is decoded as an explicit error and cannot activate legacy fallback", () => {
     for (const selected of [null, undefined, false, 1, "[]", {}, [false], [path([], {})], [null, null, null]]) {
-        const decoded = decodeDiagnostics({ ...legacyWire(), selected_path_version: 2, selected_paths: selected });
+        const decoded = decodeDiagnostics({ ...legacyWire(), selected_path_version: 3, selected_paths: selected });
         assert.equal(typeof decoded.selected_paths_error, "string");
         assertUnavailable(projectPaths(decodeMap(mapWire()), decoded));
     }

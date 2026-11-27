@@ -154,7 +154,7 @@
 
     const route = ["entrance_mmwave_dimmer", "dining_room_motion", "living_room_fireplace_right"].map((id, index) => {
       const at = `2026-09-15T12:00:0${index}+00:00`;
-      return { node_id: id, zone: map.nodes[id].zone, episode_id: `${id}:1:${at}`, at, kind: "positive", branch_active: true };
+      return { node_id: id, zone: map.nodes[id].zone, episode_id: `${id}:1:${at}`, at, kind: "positive", branch_active: true, bridged_at: null };
     });
     const path = { route, visits: structuredClone(route), endpoint: structuredClone(route.at(-1)), track_confidence: "confirmed", endpoint_eligible: true };
     status.expected_occupants = 2;

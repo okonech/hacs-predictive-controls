@@ -52,6 +52,15 @@ export interface Visit {
     branch_active: boolean;
     at: string;
     kind: 'positive' | 'correlated_positive' | 'interaction';
+    bridged_at: string | null;
+}
+export interface SelectedSource {
+    node_id: string;
+    origin: 'none' | 'ordinary' | 'correlated' | 'interaction';
+    episode_id: string | null;
+    at: string | null;
+    consumed: boolean;
+    bridge_eligible: boolean;
 }
 export interface SelectedPath {
     visits: Visit[];
@@ -121,8 +130,9 @@ export interface Diagnostics {
     policy_audit?: AuditEntry[];
     episodes?: Episode[];
     path_health?: PathHealth[];
-    selected_path_version?: 2;
+    selected_path_version?: 3;
     selected_paths?: (SelectedPath | null)[];
+    selected_sources?: SelectedSource[];
     selected_paths_error?: string;
     reliability_warnings?: Warning[];
     health_warnings?: string[];

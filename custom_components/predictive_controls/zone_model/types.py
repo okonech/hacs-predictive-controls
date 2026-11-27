@@ -80,6 +80,7 @@ ACTIVE_EVIDENCE_REASONS = frozenset(
     {
         "adjacent_authorized",
         "boundary_authorized",
+        "early_arrival_bridge",
         "local_interaction",
         "missed_edge_authorized",
         "prediction_confirmed",
@@ -92,6 +93,7 @@ ACTIVE_EVIDENCE_REASONS = frozenset(
         "track_confirmed",
     }
 )
+EARLY_ARRIVAL_BRIDGE_WINDOW = timedelta(seconds=10)
 PREDICTION_MATURITY_PROBABILITY = 0.85
 PREDICTION_MATURITY_SUPPORT = 5.0
 
@@ -303,13 +305,28 @@ class OccupancyEvidence:
             }:
                 raise ValueError("Occupancy resolution is invalid")
 
-    def retains(self, activation_at: datetime | None, episode_id: str | None) -> bool:
+    def retains(
+        self,
+        activation_at: datetime | None,
+        episode_id: str | None,
+        activation_reason: str | None = None,
+    ) -> bool:
         return bool(
             self.resolved_at is None and activation_at is not None
             and (
                 self.latest.at > activation_at
-                or (self.latest.at == activation_at
-                    and self.latest.episode_id == episode_id)
+                or (
+                    self.latest.episode_id == episode_id
+                    and (
+                        self.latest.at == activation_at
+                        or (
+                            activation_reason == "early_arrival_bridge"
+                            and timedelta(0)
+                            <= activation_at - self.latest.at
+                            <= EARLY_ARRIVAL_BRIDGE_WINDOW
+                        )
+                    )
+                )
             )
         )
 
@@ -835,6 +852,11 @@ class TraversalAuthorization:
             )
         if self.reason == "selected_path" or self.provenance_kind == "selected_path":
             self._validate_selected_path()
+        elif (
+            self.reason == "early_arrival_bridge"
+            or self.provenance_kind == "early_arrival_bridge"
+        ):
+            self._validate_early_arrival_bridge()
         elif self.selected_source_episode_ids:
             raise ValueError(
                 "Selected source witnesses require selected-path authority"
@@ -955,6 +977,38 @@ class TraversalAuthorization:
             or (source_node == target_node and source_generation >= target_generation)
         ):
             raise ValueError("Selected-path source witness is inconsistent")
+
+    def _validate_early_arrival_bridge(self) -> None:
+        if (
+            not self.authorized
+            or self.reason != "early_arrival_bridge"
+            or self.provenance_kind != "early_arrival_bridge"
+            or type(self.source_tokens) is not tuple or self.source_tokens
+            or type(self.new_uses) is not tuple or self.new_uses
+            or self.settled_handoff is not None
+            or self.equivalent_confirmed_strength is not False
+            or self.track_confidence not in TRACK_CONFIDENCES
+            or type(self.path_node_ids) is not tuple
+            or not 2 <= len(self.path_node_ids) <= 3
+            or any(not isinstance(node, str) or not node for node in self.path_node_ids)
+            or self.path_node_ids[-1] != self.target_node_id
+            or len(self.selected_source_episode_ids) != 1
+        ):
+            raise ValueError("Early-arrival bridge authorization shape is invalid")
+        target_node, _, target_at = _physical_episode_reference(
+            self.target_episode_id
+        )
+        source_node, _, source_at = _physical_episode_reference(
+            self.selected_source_episode_ids[0]
+        )
+        if (
+            target_node != self.target_node_id
+            or source_node != self.path_node_ids[-2]
+            or source_node == target_node
+            or source_at != self.authorized_at
+            or not timedelta(0) <= source_at - target_at <= EARLY_ARRIVAL_BRIDGE_WINDOW
+        ):
+            raise ValueError("Early-arrival bridge witness or skew is invalid")
 
 
 @dataclass(frozen=True)
@@ -1439,8 +1493,9 @@ class ZonePolicyState:
             ):
                 raise ValueError("Evidence-active policy lacks acquisition evidence")
             if (
-                self.activation_reason == "selected_path"
-                or self.activation_provenance_kind == "selected_path"
+                self.activation_reason in {"selected_path", "early_arrival_bridge"}
+                or self.activation_provenance_kind
+                in {"selected_path", "early_arrival_bridge"}
             ):
                 assert self.activation_episode_id is not None
                 assert self.activation_at is not None

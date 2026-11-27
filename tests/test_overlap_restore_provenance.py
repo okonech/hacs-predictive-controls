@@ -196,6 +196,7 @@ def test_current_correlation_proof_survives_clear_and_quiet_expiry(stage: str) -
     source = _ledger(invalid, "c")
     assert source["consumed"] is True
     source["origin"] = "ordinary"  # Consumed is not an exemption from provenance.
+    source["bridge_eligible"] = False
     untouched = deepcopy(invalid)
     with pytest.raises(
         ValueError, match="Selected source contradicts physical correlation",
@@ -235,7 +236,10 @@ def test_same_episode_cadence_reset_does_not_retype_its_recorded_origin(
     assert physical.episode_id == original["episode_id"]
     assert not physical.cadence_correlated
     assert physical.cadence_run_started_at is None
-    assert _ledger(_wire(mapping, engine), "c") == original
+    assert _ledger(_wire(mapping, engine), "c") == {
+        **original,
+        "bridge_eligible": False,
+    }
     restored = _roundtrip(mapping, engine)
     _continue_pair(mapping, engine, restored)
 
@@ -292,7 +296,10 @@ def test_equal_time_new_startup_generation_cannot_classify_older_origin() -> Non
     assert physical.started_at == physical.cadence_run_started_at == at(21)
     assert original["at"] == at(21).isoformat()
     assert not physical.cadence_correlated
-    assert _ledger(_wire(mapping, engine), "c") == original
+    assert _ledger(_wire(mapping, engine), "c") == {
+        **original,
+        "bridge_eligible": False,
+    }
     restored = _roundtrip(mapping, engine)
     _continue_pair(mapping, engine, restored)
     assert not policy(engine, "y").active

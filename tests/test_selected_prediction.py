@@ -22,6 +22,9 @@ from custom_components.predictive_controls.model import (
 )
 from custom_components.predictive_controls.zone_model import episodes as episode_module
 from custom_components.predictive_controls.zone_model import persistence as state_module
+from custom_components.predictive_controls.zone_model import (
+    prediction as prediction_module,
+)
 from custom_components.predictive_controls.zone_model.engine import ZoneModelEngine
 from custom_components.predictive_controls.zone_model.persistence import (
     restore_target_state,
@@ -934,9 +937,7 @@ def test_unique_forward_basis_cannot_impersonate_mature_learned_authority() -> N
 def test_unique_forward_two_front_capacity_eviction_cannot_reactivate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        "custom_components.predictive_controls.zone_model.prediction.LEASE_LIMIT", 1,
-    )
+    monkeypatch.setattr(prediction_module, "LEASE_LIMIT", 1)
     predictive_map = PredictiveMap({
         f"{prefix}{node_id}": replace(
             node, node_id=f"{prefix}{node_id}", zone=f"{prefix}{node.occupancy_zone}",

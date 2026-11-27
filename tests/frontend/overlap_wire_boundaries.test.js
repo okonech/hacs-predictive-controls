@@ -12,7 +12,7 @@ import { projectPaths } from '../../frontend/paths.ts';
 const at = (second = '00') => `2026-09-17T00:00:${second}+00:00`;
 const visit = (node, generation = '1', time = at(), active = false) => ({
     node_id: node, zone: node, episode_id: `${node}:${generation}:${time}`,
-    at: time, kind: 'positive', branch_active: active,
+    at: time, kind: 'positive', branch_active: active, bridged_at: null,
 });
 function path(visits, overrides = {}) {
     return {
@@ -41,7 +41,7 @@ function status(paths, active = true, belief = 0.8) {
     return {
         expected_occupants: paths.length, occupancy_diagnostics: {
             model: 'zone_belief', expected_occupants: paths.length, unsupported_count: null,
-            selected_path_version: 2, selected_paths: paths,
+            selected_path_version: 3, selected_paths: paths,
             beliefs: { x: belief }, policy: { x: { active } },
             episodes: current.map(v => ({ node_id: v.node_id, zone: v.zone, episode_id: v.episode_id, status: 'asserted' })),
             path_health: current.map(v => ({ node_id: v.node_id, zone: v.zone, phase: 'on' })),

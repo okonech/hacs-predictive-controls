@@ -83,7 +83,7 @@ def _capture(
     # This is the actual WebSocket status producer, not a mirror of its schema.
     status = runtime_status_payload(replay.runtime)
     diagnostics = status["occupancy_diagnostics"]
-    assert diagnostics["selected_path_version"] == 2
+    assert diagnostics["selected_path_version"] == 3
     assert diagnostics["unsupported_count"] is None
     paths = diagnostics["selected_paths"]
     assert len(paths) == len(routes) == status["expected_occupants"]
@@ -255,4 +255,43 @@ def test_real_overlap_producer_to_source_and_shipped_panel(
         replay.send("sensor.replay_people", "0", _at(72))
         _capture(replay, frames, "count-zero-no-fallback", [], [])
         assert all(d.delivered and d.retained_input is None for d in replay.deliveries)
+        _consume(frames, mapping, document)
+
+
+def test_real_bridged_producer_to_source_and_shipped_panel() -> None:
+    mapping, document = _map()
+    frames: list[Frame] = []
+    with RuntimeScenario(NOW) as scenario:
+        replay = scenario.create(
+            mapping, 1,
+            initial_states=dict.fromkeys(mapping.entity_ids(), "off"),
+        )
+        _send(replay, "x", "on", 1)
+        _send(replay, "a", "on", 2)
+        _capture(
+            replay, frames, "seeded-xa", [["x", "a"]], [[]],
+            presence="x a", candidates="b y",
+        )
+        # c and h both arrive early before intermediate b (non-adjacent to a).
+        _send(replay, "c", "on", 5)
+        _send(replay, "h", "on", 6)
+        _capture(
+            replay, frames, "early-c-and-h-rejected", [["x", "a"]], [[]],
+            presence="x a", candidates="b y",
+        )
+        # b arrives within 10s of both c and h, retroactively bridging both
+        # in chronological order: c first (branch overlap), then h (main).
+        _send(replay, "b", "on", 9)
+        _capture(
+            replay, frames, "bridged-multi-target-xabh-with-c-overlap",
+            [["x", "a", "b", "h"]], [[["x", "a", "b", "c"]]],
+            presence="x a b c h", candidates="d y", corrupt=True,
+        )
+        bridged = replay.runtime.confidence.diagnostics.selected_paths[0]
+        assert bridged is not None
+        assert bridged.route[-1].node_id == "h"
+        assert bridged.route[-1].bridged_at == _at(9)
+        assert bridged.branch_routes[0][-1].node_id == "c"
+        assert bridged.branch_routes[0][-1].bridged_at == _at(9)
+        assert bridged.spatial_at == _at(9)
         _consume(frames, mapping, document)

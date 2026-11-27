@@ -1,4 +1,4 @@
-import type { Authorization, AuditEntry, Config, Diagnostics, Entity, Episode, Frontier, MapNode, MapZone, PathHealth, Policy, PredictiveMap, SelectedPath, Status, Visit, Warning, ZoneState } from './types.ts';
+import type { Authorization, AuditEntry, Config, Diagnostics, Entity, Episode, Frontier, MapNode, MapZone, PathHealth, Policy, PredictiveMap, SelectedPath, SelectedSource, Status, Visit, Warning, ZoneState } from './types.ts';
 
 export function record(value: unknown): Record<string, unknown> {
     if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected an object');
@@ -134,7 +134,9 @@ function instant(value: string): bigint {
     if (!seconds || !Number.isFinite(milliseconds) || new Date(milliseconds).toISOString().slice(0, 19) !== seconds) throw new Error('Invalid visit timestamp');
     return BigInt(milliseconds) * 1000n + BigInt((match?.[2] || '').padEnd(6, '0'));
 }
+const EARLY_ARRIVAL_BRIDGE_WINDOW_US = 10_000_000n;
 function timestamp(value: unknown): string { const s = text(value); instant(s); return s; }
+function causalInstant(v: Visit): bigint { return instant(v.bridged_at ?? v.at); }
 function bounded(value: unknown, minimum: number, maximum: number, name: string): unknown[] {
     if (!Array.isArray(value) || value.length < minimum || value.length > maximum) throw new Error(`Invalid bounded selected ${name}`);
     return value;
@@ -142,12 +144,22 @@ function bounded(value: unknown, minimum: number, maximum: number, name: string)
 function visit(value: unknown): Visit {
     const r = record(value); const kind = text(r.kind);
     if (kind !== 'positive' && kind !== 'correlated_positive' && kind !== 'interaction') throw new Error('Invalid visit kind');
-    return { node_id: identity(r.node_id), zone: identity(r.zone), episode_id: identity(r.episode_id), branch_active: bool(r.branch_active), at: timestamp(r.at), kind };
+    const at = timestamp(r.at);
+    const bridgedAt = r.bridged_at === null ? null : timestamp(r.bridged_at);
+    if (bridgedAt !== null) {
+        const skew = instant(bridgedAt) - instant(at);
+        if (kind === 'interaction' || skew < 0n || skew > EARLY_ARRIVAL_BRIDGE_WINDOW_US) {
+            throw new Error('Invalid visit bridge timestamp');
+        }
+    }
+    return { node_id: identity(r.node_id), zone: identity(r.zone), episode_id: identity(r.episode_id), branch_active: bool(r.branch_active), at, kind, bridged_at: bridgedAt };
 }
 function sameVisit(a: Visit, b: Visit): boolean {
-    return a.node_id === b.node_id && a.zone === b.zone && a.episode_id === b.episode_id && a.at === b.at && a.kind === b.kind && a.branch_active === b.branch_active;
+    return a.node_id === b.node_id && a.zone === b.zone && a.episode_id === b.episode_id && a.at === b.at && a.kind === b.kind && a.branch_active === b.branch_active && a.bridged_at === b.bridged_at;
 }
 function compareVisits(a: Visit, b: Visit): number {
+    const causalA = causalInstant(a); const causalB = causalInstant(b);
+    if (causalA !== causalB) return causalA < causalB ? -1 : 1;
     const timeA = instant(a.at); const timeB = instant(b.at);
     if (timeA !== timeB) return timeA < timeB ? -1 : 1;
     // Python tuple/string ordering, not locale-dependent UI collation.
@@ -161,7 +173,9 @@ function compareVisits(a: Visit, b: Visit): number {
             return l.length < r.length ? -1 : 1;
         }
     }
-    return Number(a.branch_active) - Number(b.branch_active);
+    const branchDelta = Number(a.branch_active) - Number(b.branch_active);
+    if (branchDelta !== 0) return branchDelta;
+    return Number(a.bridged_at !== null) - Number(b.bridged_at !== null);
 }
 function validateSelectedPath(path: SelectedPath): void {
     const routes = [path.route, ...path.branch_routes];
@@ -177,7 +191,7 @@ function validateSelectedPath(path: SelectedPath): void {
             inventory.set(item.episode_id, item);
             const previous = records[index - 1];
             if (previous) {
-                if (instant(previous.at) > instant(item.at)) throw new Error('Selected observations are out of order');
+                if (causalInstant(previous) > causalInstant(item)) throw new Error('Selected observations are out of order');
                 // Visits encode chronology, NOT geometry or recorded parentage.
                 if (records !== path.visits) {
                     const parent = parents.get(item.episode_id);
@@ -185,16 +199,40 @@ function validateSelectedPath(path: SelectedPath): void {
                     parents.set(item.episode_id, previous.episode_id);
                 }
             }
+            if (item.bridged_at !== null) {
+                if (!previous) {
+                    const visitIndex = path.visits.findIndex(v => v.episode_id === item.episode_id);
+                    const firstVisit = path.visits[0];
+                    if (
+                        path.visits.length < 4
+                        || visitIndex > 0
+                        || !firstVisit
+                        || causalInstant(item) > causalInstant(firstVisit)
+                    ) {
+                        throw new Error('Bridged visit requires an observed predecessor');
+                    }
+                } else if (records === path.visits) {
+                    if (instant(item.bridged_at) !== causalInstant(previous)) {
+                        throw new Error('Bridged history visit requires a matching predecessor instant');
+                    }
+                } else if (
+                    previous.bridged_at !== null
+                    || instant(previous.at) !== instant(item.bridged_at)
+                    || previous.zone === item.zone
+                ) {
+                    throw new Error('Bridged route visit requires an unbridged cross-zone predecessor');
+                }
+            }
         }
     }
     const endpoint = path.route.at(-1); const latest = path.visits.at(-1);
     if (!endpoint || !latest || !sameVisit(endpoint, latest)) throw new Error('Selected history endpoint disagrees with route');
     if (!path.endpoint_eligible && endpoint.branch_active) throw new Error('Revoked endpoint cannot retain branch authority');
-    if (instant(path.spatial_at) > instant(latest.at)) throw new Error('Selected spatial frontier is in the future');
+    if (instant(path.spatial_at) > causalInstant(latest)) throw new Error('Selected spatial frontier is in the future');
     if (path.endpoint && !sameVisit(path.endpoint, endpoint)) throw new Error('Selected endpoint disagrees with route');
-    if (path.updated_at !== undefined && instant(path.updated_at) !== instant(latest.at)) throw new Error('Selected updated frontier disagrees with history');
+    if (path.updated_at !== undefined && instant(path.updated_at) !== causalInstant(latest)) throw new Error('Selected updated frontier disagrees with history');
     const first = path.visits[0];
-    if (first && (path.visits.length < 4 || instant(path.spatial_at) >= instant(first.at)) && !path.visits.some(v => instant(v.at) === instant(path.spatial_at))) throw new Error('Selected spatial frontier was not observed');
+    if (first && (path.visits.length < 4 || instant(path.spatial_at) >= causalInstant(first)) && !path.visits.some(v => causalInstant(v) === instant(path.spatial_at))) throw new Error('Selected spatial frontier was not observed');
     const main = new Set(path.route.map(v => v.episode_id));
     const tips = new Set<string>();
     let previousTip: Visit | undefined;
@@ -235,7 +273,7 @@ function validateSelectedChronology(paths: (SelectedPath | null)[]): void {
         const generation = BigInt(digits);
         const generations = byNode.get(item.node_id) || new Map<bigint, Visit>();
         const previous = generations.get(generation);
-        if (previous && (previous.episode_id !== item.episode_id || instant(previous.at) !== instant(item.at))) throw new Error('Selected generation has conflicting occurrences');
+        if (previous && (previous.episode_id !== item.episode_id || instant(previous.at) !== instant(item.at) || causalInstant(previous) !== causalInstant(item))) throw new Error('Selected generation has conflicting occurrences');
         generations.set(generation, item); byNode.set(item.node_id, generations);
     }
     for (const generations of byNode.values()) {
@@ -243,7 +281,7 @@ function validateSelectedChronology(paths: (SelectedPath | null)[]): void {
         for (let index = 1; index < ordered.length; index++) {
             const previous = ordered[index - 1]?.[1]; const current = ordered[index]?.[1];
             if (!previous || !current) continue;
-            if (instant(previous.at) > instant(current.at)) throw new Error('Selected generation chronology is inconsistent');
+            if (instant(previous.at) > instant(current.at) || causalInstant(previous) > causalInstant(current)) throw new Error('Selected generation chronology is inconsistent');
             order.get(previous.episode_id)?.add(current.episode_id);
         }
     }
@@ -342,6 +380,48 @@ function authorization(value: unknown): Authorization {
     optional(r, 'reason', text, v => result.reason = v);
     return result;
 }
+const SOURCE_KEYS: readonly string[] = ['node_id', 'origin', 'episode_id', 'at', 'consumed', 'bridge_eligible'];
+export function decodeSelectedSources(value: unknown): SelectedSource[] {
+    const seen = new Set<string>();
+    return list(value, item => {
+        const r = record(item);
+        const keys = Object.keys(r);
+        if (keys.length !== SOURCE_KEYS.length || !SOURCE_KEYS.every(key => Object.hasOwn(r, key))) {
+            throw new Error('Selected source has missing or unexpected fields');
+        }
+        const nodeId = identity(r.node_id);
+        if (seen.has(nodeId)) throw new Error('Selected sources contain duplicate node_id');
+        seen.add(nodeId);
+        const origin = text(r.origin);
+        if (origin !== 'none' && origin !== 'ordinary' && origin !== 'correlated' && origin !== 'interaction') {
+            throw new Error('Invalid selected source origin');
+        }
+        const consumed = bool(r.consumed);
+        const bridgeEligible = bool(r.bridge_eligible);
+        if (origin === 'none') {
+            if (r.episode_id !== null || r.at !== null || consumed || bridgeEligible) {
+                throw new Error('Unobserved selected source cannot carry provenance');
+            }
+            return { node_id: nodeId, origin, episode_id: null, at: null, consumed, bridge_eligible: bridgeEligible };
+        }
+        const episodeId = identity(r.episode_id);
+        const at = timestamp(r.at);
+        const prefix = `${nodeId}:`;
+        if (!episodeId.startsWith(prefix)) throw new Error('Selected source episode belongs to another node');
+        const rest = episodeId.slice(prefix.length);
+        const colon = rest.indexOf(':');
+        const generation = colon >= 0 ? rest.slice(0, colon) : '';
+        const episodeTs = colon >= 0 ? rest.slice(colon + 1) : '';
+        if (!/^[1-9][0-9]*$/.test(generation) || !episodeTs || instant(episodeTs) !== instant(at)) {
+            throw new Error('Selected source episode identity and occurrence disagree');
+        }
+        if (origin !== 'ordinary' && !consumed) throw new Error('Only ordinary selected sources can seed a path');
+        if (bridgeEligible && ((origin !== 'ordinary' && origin !== 'correlated') || (origin === 'ordinary' && consumed))) {
+            throw new Error('Selected source bridge eligibility is invalid');
+        }
+        return { node_id: nodeId, origin, episode_id: episodeId, at, consumed, bridge_eligible: bridgeEligible };
+    });
+}
 export function decodeDiagnostics(value: unknown): Diagnostics {
     const r = record(value); const d: Diagnostics = {};
     optional(r, 'model', text, v => d.model = v);
@@ -359,9 +439,14 @@ export function decodeDiagnostics(value: unknown): Diagnostics {
     optional(r, 'authorizations', v => list(v, authorization), v => d.authorizations = v);
     if (Object.hasOwn(r, 'selected_paths')) {
         try {
-            if (r.selected_path_version !== 2) throw new Error('Unsupported selected_path_version: expected 2');
-            d.selected_path_version = 2;
-            d.selected_paths = decodeSelectedPaths(r.selected_paths);
+            if (r.selected_path_version !== 3) throw new Error('Unsupported selected_path_version: expected 3');
+            const selectedPaths = decodeSelectedPaths(r.selected_paths);
+            const selectedSources = Object.hasOwn(r, 'selected_sources')
+                ? decodeSelectedSources(r.selected_sources)
+                : undefined;
+            d.selected_path_version = 3;
+            d.selected_paths = selectedPaths;
+            if (selectedSources !== undefined) d.selected_sources = selectedSources;
         }
         catch (error) { d.selected_paths_error = error instanceof Error ? error.message : 'Invalid selected paths'; }
     }

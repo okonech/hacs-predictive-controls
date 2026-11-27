@@ -9,7 +9,7 @@ import { decodeDiagnostics, decodeMap, decodeSelectedPaths, decodeStatus } from 
 import { projectPaths } from '../../frontend/paths.ts';
 
 const at = (second, fraction = '') => `2026-09-16T20:00:${String(second).padStart(2, '0')}${fraction}+00:00`;
-const visit = (node, second, overrides = {}) => ({ node_id: node, zone: node, episode_id: `${node}:1:${at(second)}`, at: at(second), kind: 'positive', branch_active: true, ...overrides });
+const visit = (node, second, overrides = {}) => ({ node_id: node, zone: node, episode_id: `${node}:1:${at(second)}`, at: at(second), kind: 'positive', branch_active: true, bridged_at: null, ...overrides });
 function specimen() {
     const r = visit('r', 0, { branch_active: false, kind: 'interaction' });
     const a = visit('a', 1); const b = visit('b', 2, { kind: 'correlated_positive' });
@@ -30,7 +30,7 @@ function mapWire() {
 function diagnostics(path = specimen()) {
     const unique = [...new Map([...path.visits, ...path.route, ...path.branch_routes.flat()].map(v => [v.node_id, v])).values()];
     return {
-        model: 'zone_belief', selected_path_version: 2, selected_paths: [path], expected_occupants: 1, unsupported_count: null,
+        model: 'zone_belief', selected_path_version: 3, selected_paths: [path], expected_occupants: 1, unsupported_count: null,
         episodes: unique.map(v => ({ node_id: v.node_id, zone: v.zone, episode_id: v.episode_id, status: 'asserted' })),
         path_health: unique.map(v => ({ node_id: v.node_id, zone: v.zone, phase: 'on' })),
         beliefs: { x: 0.8, r: 0.9 }, policy: { x: { active: true }, r: { active: false } },
@@ -247,9 +247,9 @@ test('geometry checks include prefix-only records, direction, zones and same-zon
     assert.equal(project(d, map).state, 'selected', 'same-zone witness does not require a configured edge');
 });
 
-test('v2 marker is mandatory for present empty and null selections as well as located records', () => {
+test('v3 marker is mandatory for present empty and null selections as well as located records', () => {
     for (const paths of [[], [null], [null, null], [specimen()]]) {
-        for (const version of [undefined, 1, 0, 3, null, '2', true]) {
+        for (const version of [undefined, 1, 0, 2, 4, null, '3', true]) {
             const d = diagnostics(); d.selected_paths = paths; d.expected_occupants = paths.length;
             if (version === undefined) delete d.selected_path_version; else d.selected_path_version = version;
             unavailable(d); assert.match(decodeDiagnostics(d).selected_paths_error, /selected_path_version/);

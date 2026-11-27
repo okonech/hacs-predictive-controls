@@ -130,11 +130,12 @@ def test_selected_path_projection_bounds_branch_and_source_witness(count: int) -
             assert 1 <= len(path[key]) <= 4
             assert all(set(visit) == {
                 "node_id", "zone", "episode_id", "at", "kind", "branch_active",
+                "bridged_at",
             } for visit in path[key])
         assert path["endpoint"] == path["route"][-1]
         assert path["endpoint_eligible"] is True
         assert path["updated_at"] == path["spatial_at"] == at(5).isoformat()
-        assert result["selected_path_version"] == 2
+        assert result["selected_path_version"] == 3
         assert [[visit["node_id"] for visit in witness]
                 for witness in path["branch_routes"]] == [
             ["b", "c", "d"], ["b", "c", "d", "e"],
@@ -154,6 +155,7 @@ def test_selected_path_projection_bounds_branch_and_source_witness(count: int) -
         assert source == {
             "node_id": "a", "episode_id": f"a:1:{at(0).isoformat()}",
             "at": at(0).isoformat(), "origin": "ordinary", "consumed": True,
+            "bridge_eligible": False,
         }
 
         replay.send("binary_sensor.b", "off", at(6))
