@@ -15,17 +15,83 @@ now embeds the user-approved November3 reciprocal Foyer/Guest adjacency and
 passes: Guest acquires via Dining->Foyer->Guest at00:05:03 and stays ON. Package
 behavior is unchanged by that configuration correction. November7 read-only
 diagnostics confirm the reciprocal adjacency is loaded; no agent live load occurred.
-**Current local validation passed (2026-11-27):** 3585 Python tests,
-100% statement and branch coverage (8699 statements/3396 branches); distinct 92
-incident and 311 frontend cases pass. Ruff, strict mypy (189 source files),
-TypeScript, shipped build/freshness (`351492`-byte panels / `7280`-byte
-helpers), independent code review (both findings resolved and regression-tested),
-and standalone 100-event performance benchmarks pass unchanged limits.
-Qualified-residency verification, optional manual-OFF policy, default-off
-unique-forward prelighting, and bounded early-arrival two-hop bridging
-(`selected_path_version: 3`) are implemented locally, not deployed.
-[Section 19.0](#current-local-conformance) distinguishes current results from
-historical green. No deployment, live restart, or physical actuation is claimed.
+**Current local validation passed (2026-12-08):** 3596 Python tests,
+100% statement and branch coverage (8739 statements/3412 branches); distinct 96
+incident cases pass. Ruff, strict mypy (192 source files), independent code
+review (all three confirmed edge-case findings resolved and regression-tested),
+and standalone 100-event performance benchmarks pass unchanged limits. No
+frontend TypeScript/JS files were modified in this change (last verified
+frontend run: 311 cases, `351492`-byte panels / `7280`-byte helpers).
+Settled stay-room protection, fresh-origin preference over quiet settled stay
+rooms, and multi-slot visitor-exit protection (`occupancy_evidence_version: 4`,
+retaining `selected_path_version: 3` and Store 7 / v4) are implemented locally,
+not deployed. [Section 19.0](#current-local-conformance) distinguishes current
+results from historical green. No deployment, live restart, or physical
+actuation is claimed.
+
+### Approved settled stay-room protection and multi-slot visitor-exit amendment - 2026-12-08
+
+Resolved repeated December 2026 Shaila-office false-off incidents (`2026-12-08`
+`3:02 PM EST` / `20:02Z`, `2026-12-03` `2:27 PM EST` / `19:27Z`, and
+`2026-12-07` `10:38 PM EST` / `2026-12-08T03:38Z`) in which a settled occupant in
+a quiet `stay_pir` office lost occupancy whenever a second occupant walked in
+the adjacent hallway, visited the upstairs bathroom, or briefly entered and left
+the office, forcing manual switch-ON recovery. This amendment supersedes
+conflicting parts of `REQ-PATH-010`, `REQ-PATH-011`, and `REQ-STATE-011` where
+they allowed hallway continuations to steal a quiet settled `stay_pir` room
+ahead of an active stay-room or fresh unconsumed origin, or allowed a single
+visitor departure to resolve `OccupancyEvidence` while another slot still
+occupied the room. All frozen historical incident oracles remain unchanged.
+Implementation and complete local validation pass;
+[Section 19.0](#current-local-conformance) records the exact red/green replays,
+boundary controls, independent code-review fixes, and benchmark results. The
+completed temporary working spec has been removed; the three incident
+regressions
+([active-stay steal](tests/incidents/test_inc_2026_12_08_2002z_settled_stay_stolen_over_active_stay.py),
+[fresh-origin steal](tests/incidents/test_inc_2026_12_03_1927z_settled_stay_stolen_over_fresh_origin.py),
+and
+[visitor-exit clear + solo-exit control](tests/incidents/test_inc_2026_12_08_0338z_visitor_exit_clears_occupied_stay_room.py))
+are retained permanently.
+
+- **REQ-PATH-011 amendment (3-tier stay-room continuation and eviction
+  protection):** Partition unresolved qualified `stay_pir` rooms into
+  `qualified_resident_nodes` (currently known-ON, tier 2) and
+  `quiet_stay_nodes` (settled stay-room with `known_on == False`, tier 1), while
+  non-stay/unprotected slots remain tier 0. In `selected_paths.py`, rank
+  eligible continuations by ascending `_continuation_tier` (`0` unprotected <
+  `1` quiet settled stay < `2` active known-ON stay) before recency tie-breaks,
+  with two refinements: (a) an incoming non-stay continuation only receives
+  tier-0 preference when its endpoint is currently `"asserted"` (`known_on` and
+  not health-degraded), preventing `"clearing"` hallway slots from being pulled
+  back into a settled stay room; and (b) same-zone rebinding checks
+  `endpoint.zone == target.zone` so multi-sensor rooms rebind cleanly across
+  sensors in the same zone. Independent slot eviction ranks `U`-empty first,
+  then ascending `_eviction_tier` (`0` unprotected < `1` quiet settled stay <
+  `2` active known-ON stay) before weakest/oldest tie-breaks.
+- **REQ-PATH-011 / REQ-PATH-008 amendment (fresh-origin preference over settled
+  stay rooms):** When `count >= 2` and every eligible continuation would steal a
+  different-zone settled stay-room slot (`continuation_tier > 0` and
+  `endpoint.zone != target.zone`), prefer installing a fresh unconsumed adjacent
+  origin (`_origin(..., require_fresh=True)`, requiring
+  `state.traversal_valid_until is not None and target.at < state.traversal_valid_until`)
+  over stealing the settled stay-room slot. Stale or windowless unconsumed
+  origins cannot trigger this override (preserving `REQ-PATH-003` fallback when
+  no continuation exists). When a genuine third outside node later confirms
+  under `count == 2`, `REQ-PATH-010` `count_complete` still releases the older
+  quiet room cleanly.
+- **REQ-PATH-010 amendment (multi-slot visitor-exit protection):** A
+  `direct_departure` transition from a stay zone suppresses resolution of that
+  zone's unresolved `OccupancyEvidence` when another slot remains in that zone
+  after the selected transition (or a current known-ON noninteraction stay
+  episode remains active in the zone), preventing a brief visitor entry/exit
+  from clearing an occupied stay room while preserving single-occupant exit
+  resolution.
+- **REQ-STATE-011 / REQ-STATE-014 amendment:** Increment
+  `occupancy_evidence_version` from `3` to `4` in
+  `_target_map_fingerprint_payload` while retaining Store `7`, inference
+  `zone-belief-v4`, and `selected_path_version: 3`. Incompatible snapshots
+  reject atomically before decoding and cold-reconstruct inference without
+  modifying user configuration or wiping backups.
 
 ### Approved early-arrival two-hop bridging amendment - 2026-11-27
 
@@ -2146,21 +2212,25 @@ Persist only state needed to reproduce the next decision:
   [persistence](custom_components/predictive_controls/zone_model/persistence.py).
   Alongside map, capability/profile, reliability, route-prior, belief, policy,
   arrival and prediction calibration, its current top-level integer version keys
-  (all `1` except selected-path and occupancy-evidence version `2`) are `settled_adjacent_transfer_version`, `support_departure_version`,
+  (all `1` except `selected_path_version` `3` and `occupancy_evidence_version` `4`) are `settled_adjacent_transfer_version`, `support_departure_version`,
   `impossible_cadence_preservation_version`, `supported_gap_acquisition_version`,
   `settled_endpoint_release_version`, `selected_path_version`,
   `presence_gated_departure_version`, `selected_prediction_execution_version`,
-  `unsupported_jump_diagnostics_version`, `deferred_prediction_learning_version`
-  and `occupancy_evidence_version`.
+  `unique_forward_prediction_version`, `unsupported_jump_diagnostics_version`,
+  `deferred_prediction_learning_version` and `occupancy_evidence_version`.
   `path_health_calibration` includes unsupported-ON duration, quick-cycle window,
   maximum ON duration and completion count. Retained component keys do not enable
   those components as current acquisition/health policy.
   The September16 HEALTH002 amendment changes window/count from3600s/6 to1200s/10;
   unsupported600s and maximumON60s remain. The November4 PATH010 established
-  proof sets `occupancy_evidence_version` to2 so strict-only builds reject its
-  resolutions and version-1 roots cold-reconstruct. Old fingerprints reject before snapshot
-  decoding; the user approved cold inference rather than a partial health migration.
-  No Store/schema bump, fingerprint rewriting or configuration reset is required.
+  proof raised `occupancy_evidence_version` to 2, the November21 qualified-resident
+  amendment raised it to 3, and the December8 settled stay-room and visitor-exit
+  amendment raises `occupancy_evidence_version` to 4 (while `selected_path_version`
+  remains 3 from the November27 early-arrival bridge amendment) so prior snapshots
+  reject cleanly before decoding and cold-reconstruct inference. Old fingerprints
+  reject before snapshot decoding; the user approved cold inference rather than a
+  partial migration. No Store/schema bump, fingerprint rewriting or configuration
+  reset is required.
 
   Required current state includes selected paths/sources, path health, displacement
   and physical-hold fields, strict PATH009/010 occupancy records (or explicit null),
@@ -2753,7 +2823,97 @@ references remain in [Section 19.5](#deferred-operational-obligations) and
 
 <a id="current-local-conformance"></a>
 
-### 19.0 Current local conformance - 2026-11-27
+### 19.0 Current local conformance - 2026-12-08
+
+**PASS, local implementation only.** Settled stay-room protection, fresh-origin
+override over settled stay rooms, and multi-slot visitor-exit protection
+(`occupancy_evidence_version: 4`, retaining `selected_path_version: 3` and
+Store 7 / v4) resolve repeated false-off incidents in quiet `stay_pir` rooms
+when a second household occupant traverses adjacent hallways/bathrooms or
+briefly enters and exits the occupied room.
+
+Approved read-only Homelab evidence (`home-assistant/scripts/ha-ws-readonly.py`,
+`ha-entity-states.sh`, `ha-automation-state.sh`, `ha-automation-config.sh`, and
+`ha-history.sh`, cached temporarily under ignored `homelab/tmp/` during
+investigation and removed at cleanup) plus Floor 3 floor-plan verification
+(`house-floor-plans/floor-3-upper-level-labeled.jpg`) identified three distinct
+model defects plus two Homelab configuration defects:
+
+1. **Incident A (`2026-12-08` `3:02 PM–3:09 PM EST` / `20:02Z–20:09Z` — active-stay
+   slot steal):** A hallway motion event chose the quiet settled `stay_pir`
+   office slot (tier 1) ahead of the active known-ON `stay_pir` bathroom slot
+   only because quiet settled stay rooms were previously unranked (same tier 0
+   as non-stay slots), resolving the office's `OccupancyEvidence` via
+   `direct_departure`. Fixed via 3-tier `_continuation_tier` / `_eviction_tier`
+   (`0` unprotected < `1` quiet settled stay < `2` active known-ON stay).
+2. **Incident B (`2026-12-03` `2:27 PM–2:38 PM EST` / `19:27Z–19:38Z` —
+   fresh-origin slot steal):** A hallway motion event after a bathroom visit
+   stole the quiet settled office slot instead of installing a fresh unconsumed
+   adjacent origin (`upstairs_bathroom -> upstairs_hallway`). Fixed by preferring
+   a fresh unconsumed adjacent origin (`_origin(..., require_fresh=True)`,
+   requiring `traversal_valid_until is not None and target.at < traversal_valid_until`)
+   when `count >= 2` and every eligible continuation would steal a different-zone
+   settled stay room.
+3. **Incident C (`2026-12-07` `10:38 PM–10:45 PM EST` / `2026-12-08T03:38Z–03:45Z`
+   — multi-slot visitor exit) & Control D (`2026-12-08` `1:12 AM EST` /
+   `06:12Z` — legitimate solo exit):** When a second occupant briefly entered
+   and exited the occupied office, the visitor's departure matched the updated
+   latest office episode and triggered `direct_departure`, clearing the room even
+   though the first slot remained in the office. Fixed by guarding
+   `direct_departure` resolution with `not still_occupied` in
+   `ZoneModelEngine._resolve_occupancy_evidence` while preserving single-occupant
+   exit resolution (Control D).
+4. **Contributing Homelab drift (fixed in `homelab` repo):** Removed non-physical
+   solid-wall `shaila_office <-> upstairs_bathroom` edges from
+   `home-assistant/predictive-controls-map.yaml`, added `manual_off_entity:
+   event.shaila_office_fan_light_scene_001` for `shaila_office`, and replaced
+   the legacy dual-sensor/raw-PIR `home-assistant/automations/Control Shaila
+   office fan light by motion.yml` with a canonical 2-trigger consumer of
+   `binary_sensor.shaila_office_active`.
+
+**Disconfirming checks:** For each incident, a live audit showing
+`shaila_office` remained `active == True` across the manual switch-ON timestamp
+(pointing instead to hardware/automation OFF) would have disproved the model
+root cause; instead, live Home Assistant history confirmed
+`binary_sensor.shaila_office_active` transitioned `on -> off` immediately before
+Shaila's manual `event.shaila_office_fan_light_scene_002` press in all three
+incidents.
+
+**Pre-fix RED / Post-fix GREEN proof:**
+Running
+`.venv/bin/python -m pytest -n 0 --no-cov -v tests/incidents/test_inc_2026_12_08_2002z_settled_stay_stolen_over_active_stay.py tests/incidents/test_inc_2026_12_03_1927z_settled_stay_stolen_over_fresh_origin.py tests/incidents/test_inc_2026_12_08_0338z_visitor_exit_clears_occupied_stay_room.py`
+against unchanged production code produced **3 failed, 1 passed in 0.93s**
+(Incidents A at `20:09:00Z`, B at `19:38:00Z`, and C at `03:45:00Z` all failed
+with `active('shaila_office') == False` / `explanation: 'inactive_below_on'`;
+Control D at `06:12:00Z` passed). After implementation and independent
+code-review fixes, all 4 cases pass cleanly.
+
+| Executed gate | Completed result |
+| --- | --- |
+| Targeted unit + end-to-end + incident regressions | 205 passed in 27.26s (`test_selected_paths.py`, `test_occupancy_evidence.py`, and all three new `tests/incidents/test_inc_2026_12_*` files), including all positive/negative boundary cases and Review Issues 2a/2b/3 regressions |
+| Explicit `.venv/bin/pytest -n 4 -o addopts= -q tests -k 'test_inc_'` | 96 passed in 94.10s; zero skips; all historical incident oracles unchanged |
+| Full `.venv/bin/pytest -n 4 -q` | 3596 passed in 694.33s; fresh 100.00% statement and branch coverage (8739 statements / 3412 branches; zero missing / zero partial; no exclusions added) |
+| Repository Ruff / strict mypy | Pass (`.venv/bin/ruff check .`, `.venv/bin/mypy custom_components tests benchmarks` across 192 source files) |
+| Standalone `.venv/bin/python benchmarks/occupancy_performance.py --events 100` | Pass (`"passed": true`); core count=2 `p50/p95/p99/max = 3.449/4.544/5.003/5.624ms` (byte-stable persistence, all bounded gates true); 11 positive fast-path workloads 100/100, worst `p99/max = 4.343/4.951ms`; negative `rejected_jump` 100/100 with zero ON, `p99/max = 4.546/4.715ms`; timers `pending_expiry` `0.347/0.407ms`, `unsupported_on_health_deadline` `1.789/2.405ms` |
+| Independent final read-only code review (`code-review`) | Homelab YAML passed clean; three confirmed edge cases in `selected_paths.py` identified and fixed: (2a) non-stay continuation checks `status == "asserted"` so `"clearing"` hallway slots cannot pull back into a settled stay room; (2b) same-zone rebind checks `endpoint.zone == target.zone` for multi-sensor stay zones; (3) fresh-origin override uses `require_fresh=True` (`traversal_valid_until is not None and target.at < traversal_valid_until`) so stale/windowless unconsumed origins cannot override continuations. All three covered by unit and `RuntimeScenario` regressions and re-verified across every gate |
+
+Performance ran standalone without coverage or concurrent workers on the shared
+Linux VM (Python 3.12.16). No frontend JS/TS files changed. Exactly three
+adversarial working-spec hardening passes, independent read-only final code
+review, canonical reconciliation, and working-spec deletion are complete.
+
+**Deployment remains separate:** deploy updated `hacs-predictive-controls`
+backend files together with the updated `homelab` map
+(`home-assistant/predictive-controls-map.yaml`) and automation
+(`home-assistant/automations/Control Shaila office fan light by motion.yml`),
+then reload/restart Home Assistant. Preserve original inference/learning
+backups; bumping `occupancy_evidence_version` from `3` to `4` cold-starts
+inference atomically without altering user configuration. Rollback restores the
+prior backend and matching prior backup plus the prior Homelab map/automation
+YAML. No live deployment, restart, commit, push, or physical-light actuation
+occurred.
+
+#### Historical November 27 Local Qualification
 
 **PASS, local implementation only.** Early-arrival two-hop bridging
 (`selected_path_version: 3`, retaining Store 7 / v4) resolves out-of-order

@@ -84,6 +84,7 @@ class Scene:
 
     def fact(
         self, node: str, seconds: float, kind: str = "positive",
+        *, traversal_seconds: float | None = 180.0,
     ) -> tuple[EpisodeEffect, EpisodeState]:
         previous = self.states[node]
         generation = previous.generation + 1
@@ -91,6 +92,10 @@ class Scene:
         state = replace(
             previous, generation=generation, episode_id=episode_id,
             started_at=at(seconds), last_event_at=at(seconds), advanced_at=at(seconds),
+            traversal_valid_until=(
+                None if traversal_seconds is None
+                else at(seconds + traversal_seconds)
+            ),
             status="clearing" if kind == "interaction" else "asserted",
             alias_states=tuple((alias, "unknown" if kind == "interaction" else "on")
                                for alias, _ in previous.alias_states),
@@ -102,10 +107,17 @@ class Scene:
     def send(
         self, node: str, seconds: float, kind: str = "positive",
         *, resident_nodes: frozenset[str] = frozenset(),
+        settled_stay_nodes: frozenset[str] = frozenset(),
+        quiet_stay_nodes: frozenset[str] = frozenset(),
+        traversal_seconds: float | None = 180.0,
     ) -> TraversalAuthorization | None:
-        effect, state = self.fact(node, seconds, kind)
+        effect, state = self.fact(
+            node, seconds, kind, traversal_seconds=traversal_seconds,
+        )
         return self.reducer.observe(
             effect, state, self.current, resident_nodes=resident_nodes,
+            settled_stay_nodes=settled_stay_nodes,
+            quiet_stay_nodes=quiet_stay_nodes,
         )
 
     def clear(self, node: str, seconds: float, status: str = "clear") -> None:
@@ -896,4 +908,266 @@ def test_restore_rejects_impossible_admission_and_frontiers(defect: str) -> None
     with pytest.raises(ValueError):
         reducer.restore(decode_paths(paths), decode_sources(sources), at(10))
     assert (reducer.paths, reducer.sources) == before
+
+
+def test_settled_stay_continuation_tiers_prefer_active_over_settled_and_keep_same_zone(
+) -> None:
+    scene = Scene(predictive_map=graph((
+        ("a", "b"), ("b", "c"), ("x", "y"), ("y", "z"),
+        ("c", "t"), ("z", "t"),
+    )))
+    for seconds, node in enumerate(("a", "b", "c", "x", "y", "z")):
+        scene.send(node, seconds)
+    # Active resident c (Tier 1) beats newer settled quiet stay z (Tier 0).
+    auth = scene.send(
+        "t", 6, resident_nodes=frozenset({"c"}),
+        settled_stay_nodes=frozenset({"z"}),
+    )
+    assert auth is not None and auth.path_node_ids[-2:] == ("c", "t")
+    assert any(p.endpoint.node_id == "z" for p in scene.located)
+
+    # Same-zone continuation stays Tier 2 even when the source is settled quiet.
+    same_zone = Scene(predictive_map=graph((
+        ("a", "b"), ("b", "c"), ("x", "y"), ("y", "presence"), ("presence", "c"),
+    )))
+    for seconds, node in enumerate(("a", "b", "x", "y", "presence")):
+        same_zone.send(node, seconds)
+    # Both b (ordinary, Tier 2, older) and presence (same zone c, Tier 2, newer).
+    auth_same = same_zone.send(
+        "c", 5, settled_stay_nodes=frozenset({"presence"}),
+    )
+    assert auth_same is not None and auth_same.path_node_ids[-2:] == ("presence", "c")
+
+
+def test_settled_stay_eviction_tiers_evict_ordinary_before_settled_before_active(
+) -> None:
+    # Ordinary (Tier 0, newer) evicted before settled quiet stay (Tier 1, older).
+    scene = Scene(2, graph((
+        ("a", "b"), ("b", "c"), ("x", "y"), ("y", "z"), ("m", "n"),
+    )))
+    for seconds, node in enumerate(("a", "b", "c", "x", "y", "z")):
+        scene.send(node, seconds)
+    scene.send("m", 6)
+    auth = scene.send("n", 7, settled_stay_nodes=frozenset({"c"}))
+    assert auth is not None
+    assert {p.endpoint.node_id for p in scene.located} == {"c", "n"}
+
+    # Settled quiet stay (Tier 1, newer) evicted before active resident (Tier 2, older).
+    scene2 = Scene(2, graph((
+        ("a", "b"), ("b", "c"), ("x", "y"), ("y", "z"), ("m", "n"),
+    )))
+    for seconds, node in enumerate(("a", "b", "c", "x", "y", "z")):
+        scene2.send(node, seconds)
+    scene2.send("m", 6)
+    auth2 = scene2.send(
+        "n", 7, resident_nodes=frozenset({"c"}),
+        settled_stay_nodes=frozenset({"z"}),
+    )
+    assert auth2 is not None
+    assert {p.endpoint.node_id for p in scene2.located} == {"c", "n"}
+
+    # adopt() also respects settled_stay_nodes eviction tiers.
+    scene3 = Scene(2, graph((
+        ("a", "b"), ("b", "c"), ("x", "y"), ("y", "z"), ("m", "n"),
+    )))
+    for seconds, node in enumerate(("a", "b", "c", "x", "y", "z")):
+        scene3.send(node, seconds)
+    effect, state = scene3.fact("m", 6)
+    scene3.reducer.observe(effect, state, scene3.current)
+    scene3.reducer.adopt(
+        effect, state, legacy(effect), settled_stay_nodes=frozenset({"c"}),
+    )
+    assert {p.endpoint.node_id for p in scene3.located} == {"c", "m"}
+
+
+def test_fresh_ordinary_origin_preferred_over_cross_zone_settled_stay_only() -> None:
+    # Positive case: fresh ordinary origin m -> t creates slot 1 instead of
+    # stealing cross-zone settled quiet stay c in slot 0.
+    scene = Scene(2, graph((("a", "b"), ("b", "c"), ("c", "t"), ("m", "t"))))
+    for seconds, node in enumerate(("a", "b", "c", "m")):
+        scene.send(node, seconds)
+    auth = scene.send("t", 4, settled_stay_nodes=frozenset({"c"}))
+    assert auth is not None and auth.path_node_ids == ("m", "t")
+    assert {p.endpoint.node_id for p in scene.located} == {"c", "t"}
+
+    # Inverse 1 (solo quiet exit): without a fresh ordinary origin, t continues
+    # from the settled quiet stay c so solo exits still track normally.
+    solo = Scene(2, graph((("a", "b"), ("b", "c"), ("c", "t"), ("m", "t"))))
+    for seconds, node in enumerate(("a", "b", "c")):
+        solo.send(node, seconds)
+    auth_solo = solo.send("t", 3, settled_stay_nodes=frozenset({"c"}))
+    assert auth_solo is not None and auth_solo.path_node_ids[-2:] == ("c", "t")
+    assert {p.endpoint.node_id for p in solo.located} == {"t"}
+
+    # Inverse 2 (same-zone target): same-zone continuation from settled stay
+    # does NOT defer to an adjacent ordinary origin.
+    same = Scene(
+        2, graph((("x", "y"), ("y", "presence"), ("presence", "c"), ("b", "c"))),
+    )
+    for seconds, node in enumerate(("x", "y", "presence", "b")):
+        same.send(node, seconds)
+    auth_same = same.send("c", 4, settled_stay_nodes=frozenset({"presence"}))
+    assert auth_same is not None and auth_same.path_node_ids[-2:] == ("presence", "c")
+    assert len(same.located) == 1
+
+    # Inverse 3 (no slot to preserve cand_old): with count=1, installing a fresh
+    # origin path would immediately evict cand_old, so continue cand_old instead.
+    single = Scene(1, graph((("a", "b"), ("b", "c"), ("c", "t"), ("m", "t"))))
+    for seconds, node in enumerate(("a", "b", "c", "m")):
+        single.send(node, seconds)
+    auth_single = single.send("t", 4, settled_stay_nodes=frozenset({"c"}))
+    assert auth_single is not None and auth_single.path_node_ids[-2:] == ("c", "t")
+    assert [v.node_id for v in single.located[0].route[-3:]] == ["c", "t", "m"]
+
+    # Inverse 4 (expired unconsumed origin): an old unconsumed origin past its
+    # traversal_valid_until must not hijack a genuine quiet stay-room exit.
+    expired = Scene(2, graph((("a", "b"), ("b", "c"), ("c", "t"), ("m", "t"))))
+    for seconds, node in enumerate(("a", "b", "c")):
+        expired.send(node, seconds)
+    expired.send("m", 3, traversal_seconds=45.0)
+    auth_exp = expired.send("t", 60, settled_stay_nodes=frozenset({"c"}))
+    assert auth_exp is not None and auth_exp.path_node_ids[-2:] == ("c", "t")
+    assert [p.endpoint.node_id for p in expired.located] == ["t"]
+
+    # Inverse 5 (origin without traversal_valid_until): degraded/windowless
+    # origin must not hijack a genuine quiet stay-room exit.
+    no_window = Scene(2, graph((("a", "b"), ("b", "c"), ("c", "t"), ("m", "t"))))
+    for seconds, node in enumerate(("a", "b", "c")):
+        no_window.send(node, seconds)
+    no_window.send("m", 3, traversal_seconds=None)
+    auth_nw = no_window.send("t", 4, settled_stay_nodes=frozenset({"c"}))
+    assert auth_nw is not None and auth_nw.path_node_ids[-2:] == ("c", "t")
+    assert [p.endpoint.node_id for p in no_window.located] == ["t"]
+
+    # Positive 2 (clearing quiet stay + free slot): quiet_stay_nodes without
+    # settled_stay_nodes still prefers fresh origin m -> t when a slot is free.
+    clearing = Scene(2, graph((("a", "b"), ("b", "c"), ("c", "t"), ("m", "t"))))
+    for seconds, node in enumerate(("a", "b", "c", "m")):
+        clearing.send(node, seconds)
+    auth_clearing = clearing.send("t", 4, quiet_stay_nodes=frozenset({"c"}))
+    assert auth_clearing is not None and auth_clearing.path_node_ids == ("m", "t")
+    assert {p.endpoint.node_id for p in clearing.located} == {"c", "t"}
+
+    # Positive 3 (full slots, Tier 0 ordinary victim): evicts ordinary slot z
+    # to install m -> t while keeping quiet stay c intact.
+    ordinary_victim = Scene(2, graph((
+        ("a", "b"), ("b", "c"), ("x", "y"), ("y", "z"), ("c", "t"), ("m", "t"),
+    )))
+    for seconds, node in enumerate(("a", "b", "c", "x", "y", "z", "m")):
+        ordinary_victim.send(node, seconds)
+    auth_ov = ordinary_victim.send("t", 7, settled_stay_nodes=frozenset({"c"}))
+    assert auth_ov is not None and auth_ov.path_node_ids == ("m", "t")
+    assert {p.endpoint.node_id for p in ordinary_victim.located} == {"c", "t"}
+
+    # Positive 4 (full slots, all protected stays): still prefers fresh
+    # ordinary origin m -> t rather than fabricating a false departure from c;
+    # _install_slot() evicts the oldest Tier-1 slot instead of leaving c.
+    protected_victim = Scene(2, graph((
+        ("a", "b"), ("b", "c"), ("x", "y"), ("y", "z"), ("c", "t"), ("m", "t"),
+    )))
+    for seconds, node in enumerate(("a", "b", "c", "x", "y", "z", "m")):
+        protected_victim.send(node, seconds)
+    auth_pv = protected_victim.send(
+        "t", 7, settled_stay_nodes=frozenset({"c", "z"}),
+    )
+    assert auth_pv is not None and auth_pv.path_node_ids == ("m", "t")
+    assert {p.endpoint.node_id for p in protected_victim.located} == {"z", "t"}
+
+
+def test_settled_stay_zone_rebind_ignores_stale_clear_incoming_only() -> None:
+    # Resident in c (t=2), visitor enters a -> b -> c (t=5..7) and exits c -> b
+    # (t=8), then b clears (t=9). When the resident moves inside settled stay c
+    # (t=10), stale clear incoming slot at b must not hijack c's rebind.
+    scene = Scene(2, graph((("a", "b"), ("b", "c"))))
+    for seconds, node in enumerate(("a", "b", "c")):
+        scene.send(node, seconds)
+    for node in ("a", "b", "c"):
+        scene.clear(node, 4)
+    scene.send("a", 5)
+    scene.send("b", 6, settled_stay_nodes=frozenset({"c"}))
+    scene.send("c", 7, settled_stay_nodes=frozenset({"c"}))
+    scene.send("b", 8)
+    for node in ("a", "b", "c"):
+        scene.clear(node, 9)
+    assert {p.endpoint.node_id for p in scene.located} == {"b", "c"}
+    auth = scene.send("c", 10, settled_stay_nodes=frozenset({"c"}))
+    assert auth is not None and auth.path_node_ids[-2:] == ("c", "c")
+    assert {p.endpoint.node_id for p in scene.located} == {"b", "c"}
+
+    # Positive 2 (clearing incoming slot): when b has already turned OFF and is
+    # still in its clearing debounce window (not yet clear-confirmed), resident
+    # activity in settled c must still rebind c rather than pulling b back in.
+    clearing = Scene(2, graph((("a", "b"), ("b", "c"))))
+    for seconds, node in enumerate(("a", "b", "c")):
+        clearing.send(node, seconds)
+    for node in ("a", "b", "c"):
+        clearing.clear(node, 4)
+    clearing.send("a", 5)
+    clearing.send("b", 6, settled_stay_nodes=frozenset({"c"}))
+    clearing.send("c", 7, settled_stay_nodes=frozenset({"c"}))
+    clearing.send("b", 8)
+    clearing.clear("a", 9)
+    clearing.clear("c", 9)
+    clearing.clear("b", 9, status="clearing")
+    assert {p.endpoint.node_id for p in clearing.located} == {"b", "c"}
+    auth_clearing = clearing.send("c", 10, settled_stay_nodes=frozenset({"c"}))
+    assert auth_clearing is not None and auth_clearing.path_node_ids[-2:] == ("c", "c")
+    assert {p.endpoint.node_id for p in clearing.located} == {"b", "c"}
+
+    # Positive 3 (multi-sensor same-zone rebind): after visitor entered and
+    # advanced c's episode past slot 0's c:1, resident triggering a second
+    # sensor (`presence`, same zone "c") must rebind slot 0 instead of pulling
+    # stale clear b back into zone "c".
+    multi = Scene(2, graph((("a", "b"), ("b", "c"), ("b", "presence"))))
+    for seconds, node in enumerate(("a", "b", "c")):
+        multi.send(node, seconds)
+    for node in ("a", "b", "c"):
+        multi.clear(node, 4)
+    multi.send("a", 5)
+    multi.send("b", 6, settled_stay_nodes=frozenset({"c"}))
+    multi.send("c", 7, settled_stay_nodes=frozenset({"c"}))
+    multi.send("b", 8)
+    for node in ("a", "b", "c"):
+        multi.clear(node, 9)
+    assert {p.endpoint.node_id for p in multi.located} == {"b", "c"}
+    auth_multi = multi.send("presence", 10, settled_stay_nodes=frozenset({"c"}))
+    assert auth_multi is not None and auth_multi.path_node_ids[-2:] == ("c", "presence")
+    assert {p.endpoint.node_id for p in multi.located} == {"b", "presence"}
+
+    # Inverse 1 (active incoming into settled stay): if b is still asserted
+    # (not clear) at t=10, the visitor at b still converges into c.
+    active = Scene(2, graph((("a", "b"), ("b", "c"))))
+    for seconds, node in enumerate(("a", "b", "c")):
+        active.send(node, seconds)
+    for node in ("a", "b", "c"):
+        active.clear(node, 4)
+    active.send("a", 5)
+    active.send("b", 6, settled_stay_nodes=frozenset({"c"}))
+    active.send("c", 7, settled_stay_nodes=frozenset({"c"}))
+    active.send("b", 8)
+    active.clear("a", 9)
+    active.clear("c", 9)
+    assert {p.endpoint.node_id for p in active.located} == {"b", "c"}
+    auth_active = active.send("c", 10, settled_stay_nodes=frozenset({"c"}))
+    assert auth_active is not None and auth_active.path_node_ids[-2:] == ("b", "c")
+    assert [p.endpoint.node_id for p in active.located] == ["c", "c"]
+
+    # Inverse 2 (non-settled target zone): when target c is NOT settled, a
+    # clear incoming path with newer spatial_at still enters c normally.
+    ordinary = Scene(2, graph((("a", "b"), ("b", "c"))))
+    for seconds, node in enumerate(("a", "b", "c")):
+        ordinary.send(node, seconds)
+    for node in ("a", "b", "c"):
+        ordinary.clear(node, 4)
+    ordinary.send("a", 5)
+    ordinary.send("b", 6, settled_stay_nodes=frozenset({"c"}))
+    ordinary.send("c", 7, settled_stay_nodes=frozenset({"c"}))
+    ordinary.send("b", 8)
+    for node in ("a", "b", "c"):
+        ordinary.clear(node, 9)
+    assert {p.endpoint.node_id for p in ordinary.located} == {"b", "c"}
+    auth_ord = ordinary.send("c", 10)
+    assert auth_ord is not None and auth_ord.path_node_ids[-2:] == ("b", "c")
+    assert [p.endpoint.node_id for p in ordinary.located] == ["c", "c"]
+
 

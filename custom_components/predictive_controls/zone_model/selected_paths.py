@@ -619,8 +619,8 @@ class SelectedPaths:
                 continue
             endpoint = path.endpoint
             state = states.get(endpoint.node_id)
-            # Fresh exact-node evidence may rebind a retained OFF/unknown endpoint.
-            usable = endpoint.node_id == target.node_id or bool(
+            # Fresh same-zone evidence may rebind a retained OFF/unknown endpoint.
+            usable = endpoint.zone == target.zone or bool(
                 path.endpoint_eligible
                 and self._matches(state, endpoint.node_id) and state is not None
                 and state.episode_id == endpoint.episode_id
@@ -657,9 +657,37 @@ class SelectedPaths:
                 return True
         return False
 
+    @staticmethod
+    def _continuation_tier(
+        path: SelectedPath,
+        target_zone: str,
+        resident_nodes: frozenset[str],
+        settled_stay_nodes: frozenset[str],
+    ) -> int:
+        if path.endpoint.zone == target_zone:
+            return 2
+        if path.endpoint.node_id in settled_stay_nodes:
+            return 0
+        if path.endpoint.node_id in resident_nodes:
+            return 1
+        return 2
+
+    @staticmethod
+    def _eviction_tier(
+        path: SelectedPath,
+        resident_nodes: frozenset[str],
+        settled_stay_nodes: frozenset[str],
+    ) -> int:
+        if path.endpoint.node_id in resident_nodes:
+            return 2
+        if path.endpoint.node_id in settled_stay_nodes:
+            return 1
+        return 0
+
     def _continuation(
         self, target: SelectedVisit, states: dict[str, EpisodeState],
         resident_nodes: frozenset[str] = frozenset(),
+        settled_stay_nodes: frozenset[str] = frozenset(),
     ) -> tuple[SelectedPath, tuple[SelectedVisit, ...]] | None:
         endpoints: list[SelectedPath] = []
         branches: list[tuple[SelectedPath, tuple[SelectedVisit, ...]]] = []
@@ -674,24 +702,38 @@ class SelectedPaths:
             residents = [p for p in endpoints if p.endpoint.zone == target.zone]
             if residents:
                 latest_resident = max(p.updated_at for p in residents)
-                incoming = [p for p in endpoints if p.endpoint.zone != target.zone
-                            and p.spatial_at > latest_resident]
+                settled_zone = any(
+                    self._nodes[node_id].zone == target.zone
+                    for node_id in settled_stay_nodes
+                )
+                incoming = [
+                    p for p in endpoints
+                    if p.endpoint.zone != target.zone
+                    and p.spatial_at > latest_resident
+                    and (
+                        not settled_zone
+                        or states[p.endpoint.node_id].status == "asserted"
+                    )
+                ]
                 endpoints = incoming or residents
             selected = max(endpoints, key=lambda path: (
-                not (path.endpoint.node_id in resident_nodes
-                     and path.endpoint.zone != target.zone),
+                self._continuation_tier(
+                    path, target.zone, resident_nodes, settled_stay_nodes,
+                ),
                 path.updated_at, _path_key(path),
             ))
             return selected, selected.route
         return max(branches, key=lambda item: (
-            not (item[0].endpoint.node_id in resident_nodes
-                 and item[0].endpoint.zone != target.zone),
+            self._continuation_tier(
+                item[0], target.zone, resident_nodes, settled_stay_nodes,
+            ),
             item[1][-1].causal_at, item[0].updated_at,
             _path_key(item[0]), item[0].causal_rank(item[1][-1]),
         ), default=None)
 
     def _origin(
         self, target: SelectedVisit, states: dict[str, EpisodeState],
+        *, require_fresh: bool = False,
     ) -> SelectedVisit | None:
         candidates: list[SelectedVisit] = []
         for source in self._sources.values():
@@ -702,6 +744,11 @@ class SelectedPaths:
             # Same-basis reconciliation already consumed every ineligible origin.
             assert state is not None
             assert source.episode_id is not None and source.at is not None
+            if require_fresh and (
+                state.traversal_valid_until is None
+                or target.at >= state.traversal_valid_until
+            ):
+                continue
             visit = SelectedVisit(source.node_id, state.zone, source.episode_id,
                                   source.at, "positive")
             if self._adjacent(visit, target):
@@ -733,20 +780,29 @@ class SelectedPaths:
                       else old.spatial_at)
         return _normalized_path(visits, route, witnesses, spatial_at, confidence)
 
+    def _install_slot(
+        self,
+        resident_nodes: frozenset[str] = frozenset(),
+        settled_stay_nodes: frozenset[str] = frozenset(),
+    ) -> int:
+        if None in self._paths:
+            return self._paths.index(None)
+        filled = cast(tuple[SelectedPath, ...], self._paths)
+        return min(enumerate(filled), key=lambda item: (
+            self._eviction_tier(item[1], resident_nodes, settled_stay_nodes),
+            self._weakness(item[1]),
+        ))[0]
+
     def _install(
         self, path: SelectedPath, old: SelectedPath | None = None,
         resident_nodes: frozenset[str] = frozenset(),
+        settled_stay_nodes: frozenset[str] = frozenset(),
     ) -> None:
         slots = list(self._paths)
         if old is not None:
             index = slots.index(old)
-        elif None in slots:
-            index = slots.index(None)
         else:
-            index = min(enumerate(slots), key=lambda item: (
-                item[1] is not None and item[1].endpoint.node_id in resident_nodes,
-                self._weakness(item[1]),
-            ))[0]
+            index = self._install_slot(resident_nodes, settled_stay_nodes)
         slots[index] = path
         self._paths = _canonical(tuple(slots))
 
@@ -774,6 +830,8 @@ class SelectedPaths:
         states: tuple[EpisodeState, ...],
         *, before: tuple[EpisodeState, ...] | None = None,
         resident_nodes: frozenset[str] = frozenset(),
+        settled_stay_nodes: frozenset[str] = frozenset(),
+        quiet_stay_nodes: frozenset[str] = frozenset(),
     ) -> TraversalAuthorization | None:
         """Select from PRE-event ledger before recording the new target origin.
 
@@ -782,7 +840,10 @@ class SelectedPaths:
         Legacy authorization runs only after this returns None, then may be adopted.
         """
         authorization, _ = self.observe_with_bridges(
-            effect, state, states, before=before, resident_nodes=resident_nodes,
+            effect, state, states, before=before,
+            resident_nodes=resident_nodes,
+            settled_stay_nodes=settled_stay_nodes,
+            quiet_stay_nodes=quiet_stay_nodes,
         )
         return authorization
 
@@ -791,6 +852,8 @@ class SelectedPaths:
         states: tuple[EpisodeState, ...],
         *, before: tuple[EpisodeState, ...] | None = None,
         resident_nodes: frozenset[str] = frozenset(),
+        settled_stay_nodes: frozenset[str] = frozenset(),
+        quiet_stay_nodes: frozenset[str] = frozenset(),
     ) -> tuple[
         TraversalAuthorization | None,
         tuple[tuple[TraversalAuthorization, str], ...],
@@ -812,13 +875,31 @@ class SelectedPaths:
             self.reconcile(states, effect.at)
             return None, ()
         target = self._visit(effect)
-        continuation = self._continuation(target, current, resident_nodes)
+        continuation = self._continuation(
+            target, current, resident_nodes, settled_stay_nodes,
+        )
         old: SelectedPath | None = None
         source: SelectedVisit | None = None
         if continuation is not None:
-            old, prefix = continuation
-            source = prefix[-1]
-            path = self._advance_path(old, prefix, target)
+            cand_old, cand_prefix = continuation
+            fresh_origin: SelectedVisit | None = None
+            if (
+                self._count >= 2
+                and cand_old.endpoint.zone != target.zone
+                and cand_old.endpoint.node_id in (
+                    quiet_stay_nodes | settled_stay_nodes
+                )
+            ):
+                fresh_origin = self._origin(target, current, require_fresh=True)
+            if fresh_origin is not None:
+                source = fresh_origin
+                path = SelectedPath(
+                    (fresh_origin, target), (fresh_origin, target), target.at,
+                )
+            else:
+                old, prefix = cand_old, cand_prefix
+                source = prefix[-1]
+                path = self._advance_path(old, prefix, target)
         else:
             source = self._origin(target, current)
             if source is not None:
@@ -844,7 +925,7 @@ class SelectedPaths:
             provenance_kind="selected_path",
             selected_source_episode_ids=() if source is None else (source.episode_id,),
         )
-        self._install(path, old, resident_nodes)
+        self._install(path, old, resident_nodes, settled_stay_nodes)
         if source is not None:
             record = self._sources[source.node_id]
             if record.episode_id == source.episode_id:
@@ -897,7 +978,9 @@ class SelectedPaths:
                     bridged_at=effect.at,
                 )
                 next_path = self._advance_path(m_path, m_prefix, bridged_visit)
-                self._install(next_path, m_path, resident_nodes)
+                self._install(
+                    next_path, m_path, resident_nodes, settled_stay_nodes,
+                )
                 m_path = next_path
                 self._sources[neighbor_id] = replace(
                     src, consumed=True, bridge_eligible=False,
@@ -920,6 +1003,7 @@ class SelectedPaths:
         self, effect: EpisodeEffect, state: EpisodeState,
         authorization: TraversalAuthorization,
         *, resident_nodes: frozenset[str] = frozenset(),
+        settled_stay_nodes: frozenset[str] = frozenset(),
     ) -> None:
         """Record an independently authorized ordinary target, not its token past.
 
@@ -950,6 +1034,7 @@ class SelectedPaths:
         self._install(
             SelectedPath((target,), (target,), target.at),
             resident_nodes=resident_nodes,
+            settled_stay_nodes=settled_stay_nodes,
         )
         self._record(effect, consumed=True, bridge_eligible=False)
 

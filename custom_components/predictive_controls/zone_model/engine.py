@@ -1114,6 +1114,8 @@ class ZoneModelEngine:
             selected, bridged_items = self._selected_paths.observe_with_bridges(
                 effect, state, self._episodes.states, before=selected_before,
                 resident_nodes=self._qualified_resident_nodes(selected_before),
+                settled_stay_nodes=self._settled_stay_nodes(selected_before),
+                quiet_stay_nodes=self._quiet_stay_nodes(selected_before),
             )
             if selected is not None:
                 # The selected target and its consumed origin must not leave
@@ -1178,6 +1180,7 @@ class ZoneModelEngine:
                 self._selected_paths.adopt(
                     effect, state, authorization,
                     resident_nodes=self._qualified_resident_nodes(),
+                    settled_stay_nodes=self._settled_stay_nodes(),
                 )
                 self._coverage_changed(covered_before, effect.at)
                 filter_.restore_path(effect.at)
@@ -1313,8 +1316,13 @@ class ZoneModelEngine:
             record = filter_.state.occupancy_evidence
             if record is None or record.resolved_at is not None or zone == effect.zone:
                 continue
+            still_occupied = any(
+                path is not None and path.endpoint.zone == zone
+                for path in self._selected_paths.paths
+            )
             kind = (
-                "direct_departure" if record.latest.episode_id in direct_sources
+                "direct_departure"
+                if record.latest.episode_id in direct_sources and not still_occupied
                 else "count_complete" if effect.kind == "positive"
                 and self._count_complete_outside(zone, record.latest.at, effect.at)
                 else None
@@ -1614,13 +1622,13 @@ class ZoneModelEngine:
             for state in states
         )
 
-    def _qualified_resident_nodes(
+    def _qualified_stay_episodes(
         self, states: tuple[EpisodeState, ...] | None = None,
         *, beliefs: tuple[ZoneBeliefState, ...] | None = None,
         count: int | None = None,
-    ) -> frozenset[str]:
+    ) -> tuple[tuple[ZoneBeliefState, EpisodeState], ...]:
         if (self._count.state.expected_count if count is None else count) <= 0:
-            return frozenset()
+            return ()
         basis = self._episodes.states if states is None else states
         episodes = {state.node_id: state for state in basis}
         stay_nodes = {
@@ -1632,22 +1640,58 @@ class ZoneModelEngine:
             tuple(filter_.state for filter_ in self._filters.values())
             if beliefs is None else beliefs
         )
-        residents: set[str] = set()
+        matched: list[tuple[ZoneBeliefState, EpisodeState]] = []
         for belief in current:
             record = belief.occupancy_evidence
             if record is None or record.resolved_at is not None:
                 continue
             state = episodes.get(record.latest.node_id)
             if (
-                state is not None and state.node_id in stay_nodes and state.known_on
+                state is not None and state.node_id in stay_nodes
                 and state.zone == belief.zone
                 and state.episode_id == record.latest.episode_id
                 and state.started_at == record.latest.at
                 and record.admission_probability
                 >= POLICY_CALIBRATIONS[belief.profile_name].on_threshold
             ):
-                residents.add(state.node_id)
-        return frozenset(residents)
+                matched.append((belief, state))
+        return tuple(matched)
+
+    def _qualified_resident_nodes(
+        self, states: tuple[EpisodeState, ...] | None = None,
+        *, beliefs: tuple[ZoneBeliefState, ...] | None = None,
+        count: int | None = None,
+    ) -> frozenset[str]:
+        return frozenset(
+            state.node_id
+            for _belief, state in self._qualified_stay_episodes(
+                states, beliefs=beliefs, count=count,
+            )
+            if state.known_on
+        )
+
+    def _settled_stay_nodes(
+        self, states: tuple[EpisodeState, ...] | None = None,
+    ) -> frozenset[str]:
+        basis = self._episodes.states if states is None else states
+        zone_known_on = {state.zone for state in basis if state.known_on}
+        return frozenset(
+            state.node_id
+            for belief, state in self._qualified_stay_episodes(states)
+            if state.status == "clear" and belief.zone not in zone_known_on
+        )
+
+    def _quiet_stay_nodes(
+        self, states: tuple[EpisodeState, ...] | None = None,
+    ) -> frozenset[str]:
+        basis = self._episodes.states if states is None else states
+        zone_known_on = {state.zone for state in basis if state.known_on}
+        return frozenset(
+            state.node_id
+            for belief, state in self._qualified_stay_episodes(states)
+            if state.status in {"clearing", "clear"}
+            and belief.zone not in zone_known_on
+        )
 
     def _advance_health(
         self, at: datetime, states: tuple[EpisodeState, ...] | None = None,

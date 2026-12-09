@@ -170,7 +170,7 @@ def test_established_resolution_is_not_restorable_under_strict_only_fingerprint(
 
     mapping = evidence_map()
     fingerprint = persistence._target_map_fingerprint_payload(mapping)
-    assert fingerprint["occupancy_evidence_version"] == 3
+    assert fingerprint["occupancy_evidence_version"] == 4
     with RuntimeScenario(at(0)) as scenario:
         replay = scenario.create(mapping, 2)
         ambiguous(replay)
@@ -183,15 +183,17 @@ def test_established_resolution_is_not_restorable_under_strict_only_fingerprint(
         payload = serialize_target_state(mapping, engine)
     restored = restore_target_state(mapping, deepcopy(payload), at(1022))
     assert restored.snapshot == engine.snapshot
-    fingerprint["occupancy_evidence_version"] = 1
-    payload["map_fingerprint"] = persistence._fingerprint(fingerprint)
 
     def forbidden(_value: object) -> None:
-        raise AssertionError("Strict-only inference reached the snapshot decoder")
+        raise AssertionError("Stale-version inference reached the snapshot decoder")
 
     monkeypatch.setattr(persistence, "_decode_snapshot", forbidden)
-    with pytest.raises(ValueError, match="fingerprint"):
-        restore_target_state(mapping, payload, at(1022))
+    for stale_version in (1, 3):
+        stale_payload = deepcopy(payload)
+        stale_fp = dict(fingerprint, occupancy_evidence_version=stale_version)
+        stale_payload["map_fingerprint"] = persistence._fingerprint(stale_fp)
+        with pytest.raises(ValueError, match="fingerprint"):
+            restore_target_state(mapping, stale_payload, at(1022))
 
 
 @pytest.mark.parametrize("count", (0, 1, 2))
@@ -518,3 +520,315 @@ def test_established_proof_ignores_head_trust_once_room_is_quiet() -> None:
     # A fresh room detection blocks the proof until the room is quiet again.
     engine.observe(SensorInput("binary_sensor.room", "on", pace))
     assert not engine._count_complete_outside("room", at(2), pace)
+
+
+def test_settled_stay_nodes_boundaries_and_multi_sensor_zone_suppression() -> None:
+    """Only quiet (clear) stay nodes with unresolved qualified evidence qualify."""
+
+    multi_map = PredictiveMap.from_mapping({"nodes": {
+        "a": {"zone": "a", "role": "transition",
+              "entities": {"mmwave": "binary_sensor.a"}, "adjacent": ["b"]},
+        "b": {"zone": "b", "role": "transition",
+              "entities": {"mmwave": "binary_sensor.b"},
+              "adjacent": ["a", "room", "room_aux"]},
+        "room": {"zone": "room", "role": "room_occupancy",
+                 "entities": {"mmwave": "binary_sensor.room"},
+                 "adjacent": ["b", "room_aux"]},
+        "room_aux": {"zone": "room", "role": "room_occupancy",
+                     "entities": {"mmwave": "binary_sensor.room_aux"},
+                     "adjacent": ["b", "room"]},
+    }})
+    empty = ZoneModelEngine(multi_map, 0, at(0))
+    assert empty._settled_stay_nodes() == frozenset()
+
+    engine = ZoneModelEngine(multi_map, 2, at(0))
+    for seconds, node in enumerate(("a", "b", "room")):
+        engine.observe(SensorInput(f"binary_sensor.{node}", "on", at(seconds)))
+    # Room sensor still ON -> active resident, NOT settled quiet stay.
+    assert "room" not in engine._settled_stay_nodes()
+
+    # Room sensor turns OFF -> clearing (10s hold) is NOT yet a settled quiet stay.
+    engine.observe(SensorInput("binary_sensor.room", "off", at(3)))
+    assert engine._settled_stay_nodes() == frozenset()
+    # Once the clearing hold expires into "clear", the stay node qualifies.
+    engine.advance(at(15))
+    assert engine._settled_stay_nodes() == frozenset({"room"})
+
+    # Sibling sensor in the same stay zone turns ON -> whole zone is active, not quiet.
+    engine.observe(SensorInput("binary_sensor.room_aux", "on", at(16)))
+    assert engine._settled_stay_nodes() == frozenset()
+
+    # Room turns ON then OFF and reaches "clear" while sibling room_aux stays ON:
+    # zone_known_on still suppresses settled status for the zone.
+    engine.observe(SensorInput("binary_sensor.room", "on", at(17)))
+    engine.observe(SensorInput("binary_sensor.room", "off", at(18)))
+    engine.advance(at(30))
+    assert engine._settled_stay_nodes() == frozenset()
+
+    # Sibling turns OFF while room is already "clear" -> room qualifies as settled.
+    engine.observe(SensorInput("binary_sensor.room_aux", "off", at(31)))
+    assert engine._settled_stay_nodes() == frozenset({"room"})
+
+    # Unavailable node does not qualify as settled quiet stay.
+    engine.observe(SensorInput("binary_sensor.room", "unavailable", at(32)))
+    assert engine._settled_stay_nodes() == frozenset()
+
+
+def test_direct_departure_suppressed_while_another_slot_occupies_stay_room() -> None:
+    """Fix #3A: visitor exiting stay room must not resolve while another slot stays."""
+
+    with RuntimeScenario(at(0)) as scenario:
+        replay = scenario.create(evidence_map(), 2)
+        # Occupant 1 walks a -> b -> room and settles quiet (past clearing hold).
+        for seconds, node in enumerate(("a", "b", "room")):
+            replay.send(f"binary_sensor.{node}", "on", at(seconds))
+        for seconds, node in ((3, "a"), (4, "b"), (5, "room")):
+            replay.send(f"binary_sensor.{node}", "off", at(seconds))
+        replay.advance(at(20))
+
+        # Occupant 2 walks y -> x -> b -> room so both slots end in room.
+        for seconds, node in ((25, "y"), (26, "x"), (27, "b"), (28, "room")):
+            replay.send(f"binary_sensor.{node}", "on", at(seconds))
+        for seconds, node in ((29, "y"), (30, "x"), (31, "b"), (32, "room")):
+            replay.send(f"binary_sensor.{node}", "off", at(seconds))
+        replay.advance(at(45))
+
+        slots = [
+            p.endpoint.zone
+            for p in replay.inference_snapshot().selected_paths
+            if p is not None
+        ]
+        assert slots == ["room", "room"]
+
+        # Visitor exits room -> b -> x -> y -> z -> w while occupant 1 remains.
+        replay.send("binary_sensor.b", "on", at(50))
+        assert record(replay).resolved_at is None
+        assert replay.view().active("room")
+        for seconds, node in ((51, "x"), (52, "y"), (53, "z"), (54, "w")):
+            replay.send(f"binary_sensor.{node}", "on", at(seconds))
+        for seconds, node in (
+            (55, "b"), (56, "x"), (57, "y"), (58, "z"), (59, "w"),
+        ):
+            replay.send(f"binary_sensor.{node}", "off", at(seconds))
+
+        # Advance well past ordinary hold; room stays active while slot 1 remains.
+        replay.advance(at(1000))
+        assert replay.view().active("room")
+
+        # Inverse: once the last remaining occupant stands up and departs room -> b,
+        # no slot remains in room so direct_departure resolves and room turns off.
+        replay.send("binary_sensor.room", "on", at(1010))
+        replay.send("binary_sensor.room", "off", at(1011))
+        replay.send("binary_sensor.b", "on", at(1015))
+        assert record(replay).resolution_kind == "direct_departure"
+        assert record(replay).resolved_at == at(1015)
+        replay.advance(at(2000))
+        assert not replay.view().active("room")
+
+
+def test_settled_stay_rebind_after_visitor_exit_and_two_settled_stays_fresh_origin(
+) -> None:
+    """Finding 2 & Finding 3 end-to-end public-contract checks."""
+
+    layout = PredictiveMap.from_mapping({
+        "zones": {
+            "stairs": {"role": "transition_gate", "occupancy_behavior": "transient"},
+            "hall": {"role": "transition_gate", "occupancy_behavior": "transient"},
+            "bath": {"role": "room_occupancy", "occupancy_behavior": "sustained"},
+            "office": {"role": "room_occupancy", "occupancy_behavior": "sustained"},
+        },
+        "nodes": {
+            "stairs": {
+                "zone": "stairs", "role": "transition_gate",
+                "entities": {"motion": "binary_sensor.stairs"},
+                "adjacent": ["hall"], "initial_weight": 0.5,
+            },
+            "hall": {
+                "zone": "hall", "role": "transition_gate",
+                "entities": {"motion": "binary_sensor.hall"},
+                "adjacent": ["stairs", "bath", "office"], "initial_weight": 0.5,
+            },
+            "bath": {
+                "zone": "bath", "role": "room_occupancy",
+                "entities": {"motion": "binary_sensor.bath"},
+                "adjacent": ["hall"], "initial_weight": 0.5,
+            },
+            "office": {
+                "zone": "office", "role": "room_occupancy",
+                "entities": {"motion": "binary_sensor.office"},
+                "adjacent": ["hall"], "initial_weight": 0.5,
+            },
+        },
+    })
+    initial = {
+        "binary_sensor.stairs": "off", "binary_sensor.hall": "off",
+        "binary_sensor.bath": "off", "binary_sensor.office": "off",
+    }
+
+    # Finding 2: visitor exits office -> hall and hall clears; resident moves
+    # inside settled office (must rebind existing slot, not pull hall back in),
+    # visitor later enters bath, and when resident stands up and exits office ->
+    # hall -> stairs, office releases cleanly without a phantom second slot.
+    with RuntimeScenario(at(0)) as scenario:
+        replay = scenario.create(layout, 2, initial_states=initial)
+        for seconds, node in ((0, "stairs"), (2, "hall"), (4, "office")):
+            replay.send(f"binary_sensor.{node}", "on", at(seconds))
+        for seconds, node in ((5, "stairs"), (6, "hall"), (10, "office")):
+            replay.send(f"binary_sensor.{node}", "off", at(seconds))
+        for seconds, node in ((100, "stairs"), (102, "hall"), (104, "office")):
+            replay.send(f"binary_sensor.{node}", "on", at(seconds))
+        for seconds, node in ((105, "stairs"), (106, "hall"), (115, "office")):
+            replay.send(f"binary_sensor.{node}", "off", at(seconds))
+        replay.send("binary_sensor.hall", "on", at(120))
+        replay.send("binary_sensor.hall", "off", at(130))
+        replay.send("binary_sensor.office", "on", at(200))
+        replay.send("binary_sensor.office", "off", at(210))
+        replay.send("binary_sensor.bath", "on", at(220))
+        replay.send("binary_sensor.bath", "off", at(230))
+        replay.send("binary_sensor.office", "on", at(245))
+        replay.send("binary_sensor.hall", "on", at(250))
+        replay.send("binary_sensor.stairs", "on", at(252))
+        for node in ("office", "hall", "stairs"):
+            replay.send(f"binary_sensor.{node}", "off", at(262))
+        replay.advance(at(1200))
+        assert not replay.view().active("office")
+        assert replay.view().active("bath")
+
+    # Finding 3: with count=2 and both slots holding settled stay rooms, a
+    # fresh ordinary origin stairs -> hall must not steal office or bath.
+    with RuntimeScenario(at(0)) as scenario:
+        replay = scenario.create(layout, 2, initial_states=initial)
+        for seconds, node in ((0, "stairs"), (2, "hall"), (4, "office")):
+            replay.send(f"binary_sensor.{node}", "on", at(seconds))
+        for seconds, node in ((5, "stairs"), (6, "hall"), (10, "office")):
+            replay.send(f"binary_sensor.{node}", "off", at(seconds))
+        for seconds, node in ((40, "stairs"), (42, "hall"), (44, "bath")):
+            replay.send(f"binary_sensor.{node}", "on", at(seconds))
+        for seconds, node in ((45, "stairs"), (46, "hall"), (50, "bath")):
+            replay.send(f"binary_sensor.{node}", "off", at(seconds))
+        replay.send("binary_sensor.stairs", "on", at(200))
+        replay.send("binary_sensor.hall", "on", at(202))
+        replay.send("binary_sensor.stairs", "off", at(205))
+        replay.send("binary_sensor.hall", "off", at(210))
+        replay.advance(at(1200))
+        assert replay.view().active("office")
+        assert replay.view().active("bath")
+
+    # Finding 2a: visitor exits office -> hall and hall turns OFF (still in its
+    # clearing debounce window, NOT yet clear-confirmed) when resident moves in
+    # settled office. Resident rebinds office without pulling clearing hall back
+    # in, so a subsequent genuine resident exit releases office cleanly.
+    with RuntimeScenario(at(0)) as scenario:
+        replay = scenario.create(layout, 2, initial_states=initial)
+        for seconds, node in ((0, "stairs"), (2, "hall"), (4, "office")):
+            replay.send(f"binary_sensor.{node}", "on", at(seconds))
+        for seconds, node in ((5, "stairs"), (6, "hall"), (10, "office")):
+            replay.send(f"binary_sensor.{node}", "off", at(seconds))
+        for seconds, node in ((100, "stairs"), (102, "hall"), (104, "office")):
+            replay.send(f"binary_sensor.{node}", "on", at(seconds))
+        for seconds, node in ((105, "stairs"), (106, "hall"), (115, "office")):
+            replay.send(f"binary_sensor.{node}", "off", at(seconds))
+        replay.send("binary_sensor.hall", "on", at(120))
+        replay.send("binary_sensor.hall", "off", at(123))
+        # At t=125 hall is still in its 5s stable_clear_window ("clearing").
+        replay.send("binary_sensor.office", "on", at(125))
+        replay.send("binary_sensor.office", "off", at(135))
+        replay.send("binary_sensor.bath", "on", at(160))
+        replay.send("binary_sensor.bath", "off", at(170))
+        replay.send("binary_sensor.office", "on", at(200))
+        replay.send("binary_sensor.hall", "on", at(205))
+        replay.send("binary_sensor.stairs", "on", at(207))
+        for node in ("office", "hall", "stairs"):
+            replay.send(f"binary_sensor.{node}", "off", at(217))
+        replay.advance(at(1200))
+        assert not replay.view().active("office")
+        assert replay.view().active("bath")
+
+    # Finding 2b: multi-sensor settled room (office_a + office_b in zone office).
+    # Visitor advances office_a's episode, exits to hall and clears; resident
+    # then triggers office_b (same zone, different node) and later exits cleanly.
+    multi_layout = PredictiveMap.from_mapping({
+        "zones": {
+            "stairs": {"role": "transition_gate", "occupancy_behavior": "transient"},
+            "hall": {"role": "transition_gate", "occupancy_behavior": "transient"},
+            "bath": {"role": "room_occupancy", "occupancy_behavior": "sustained"},
+            "office": {"role": "room_occupancy", "occupancy_behavior": "sustained"},
+        },
+        "nodes": {
+            "stairs": {
+                "zone": "stairs", "role": "transition_gate",
+                "entities": {"motion": "binary_sensor.stairs"},
+                "adjacent": ["hall"], "initial_weight": 0.5,
+            },
+            "hall": {
+                "zone": "hall", "role": "transition_gate",
+                "entities": {"motion": "binary_sensor.hall"},
+                "adjacent": ["stairs", "bath", "office_a", "office_b"],
+                "initial_weight": 0.5,
+            },
+            "bath": {
+                "zone": "bath", "role": "room_occupancy",
+                "entities": {"motion": "binary_sensor.bath"},
+                "adjacent": ["hall"], "initial_weight": 0.5,
+            },
+            "office_a": {
+                "zone": "office", "role": "room_occupancy",
+                "entities": {"motion": "binary_sensor.office_a"},
+                "adjacent": ["hall", "office_b"], "initial_weight": 0.5,
+            },
+            "office_b": {
+                "zone": "office", "role": "room_occupancy",
+                "entities": {"motion": "binary_sensor.office_b"},
+                "adjacent": ["hall", "office_a"], "initial_weight": 0.5,
+            },
+        },
+    })
+    multi_initial = {
+        "binary_sensor.stairs": "off", "binary_sensor.hall": "off",
+        "binary_sensor.bath": "off", "binary_sensor.office_a": "off",
+        "binary_sensor.office_b": "off",
+    }
+    with RuntimeScenario(at(0)) as scenario:
+        replay = scenario.create(multi_layout, 2, initial_states=multi_initial)
+        for seconds, node in ((0, "stairs"), (2, "hall"), (4, "office_a")):
+            replay.send(f"binary_sensor.{node}", "on", at(seconds))
+        for seconds, node in ((5, "stairs"), (6, "hall"), (10, "office_a")):
+            replay.send(f"binary_sensor.{node}", "off", at(seconds))
+        for seconds, node in ((100, "stairs"), (102, "hall"), (104, "office_a")):
+            replay.send(f"binary_sensor.{node}", "on", at(seconds))
+        for seconds, node in ((105, "stairs"), (106, "hall"), (115, "office_a")):
+            replay.send(f"binary_sensor.{node}", "off", at(seconds))
+        replay.send("binary_sensor.hall", "on", at(120))
+        replay.send("binary_sensor.hall", "off", at(130))
+        replay.send("binary_sensor.office_b", "on", at(200))
+        replay.send("binary_sensor.office_b", "off", at(210))
+        replay.send("binary_sensor.bath", "on", at(220))
+        replay.send("binary_sensor.bath", "off", at(230))
+        replay.send("binary_sensor.office_b", "on", at(245))
+        replay.send("binary_sensor.hall", "on", at(250))
+        replay.send("binary_sensor.stairs", "on", at(252))
+        for node in ("office_b", "hall", "stairs"):
+            replay.send(f"binary_sensor.{node}", "off", at(262))
+        replay.advance(at(1200))
+        assert not replay.view().active("office")
+        assert replay.view().active("bath")
+
+    # Review Issue 3: an old unconsumed stay origin left ON past its traversal
+    # window (e.g. 15 minutes old) must NOT hijack a genuine quiet-room exit.
+    with RuntimeScenario(at(0)) as scenario:
+        replay = scenario.create(layout, 2, initial_states=initial)
+        for seconds, node in ((0, "stairs"), (2, "hall"), (4, "office")):
+            replay.send(f"binary_sensor.{node}", "on", at(seconds))
+        for seconds, node in ((5, "stairs"), (6, "hall"), (10, "office")):
+            replay.send(f"binary_sensor.{node}", "off", at(seconds))
+        # Unconsumed stay origin in bath stays ON for 10+ minutes (>90s window).
+        replay.send("binary_sensor.bath", "on", at(50))
+        # Resident genuinely exits quiet office -> hall -> stairs at t=700s.
+        replay.send("binary_sensor.hall", "on", at(700))
+        replay.send("binary_sensor.stairs", "on", at(702))
+        for node in ("hall", "stairs"):
+            replay.send(f"binary_sensor.{node}", "off", at(710))
+        replay.advance(at(1200))
+        assert not replay.view().active("office")
+
+

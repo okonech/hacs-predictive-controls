@@ -170,7 +170,7 @@ def _target_map_fingerprint_payload(
         payload["settled_endpoint_release_version"] = 1
         payload["selected_path_version"] = SELECTED_PATH_VERSION
         payload["presence_gated_departure_version"] = 1
-        payload["occupancy_evidence_version"] = 3
+        payload["occupancy_evidence_version"] = 4
         payload["selected_prediction_execution_version"] = 1
         payload["unique_forward_prediction_version"] = 1
         payload["unique_forward_prediction_nodes"] = sorted(
