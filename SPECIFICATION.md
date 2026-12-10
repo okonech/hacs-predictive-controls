@@ -15,19 +15,61 @@ now embeds the user-approved November3 reciprocal Foyer/Guest adjacency and
 passes: Guest acquires via Dining->Foyer->Guest at00:05:03 and stays ON. Package
 behavior is unchanged by that configuration correction. November7 read-only
 diagnostics confirm the reciprocal adjacency is loaded; no agent live load occurred.
-**Current local validation passed (2026-12-08):** 3596 Python tests,
-100% statement and branch coverage (8739 statements/3412 branches); distinct 96
-incident cases pass. Ruff, strict mypy (192 source files), independent code
-review (all three confirmed edge-case findings resolved and regression-tested),
-and standalone 100-event performance benchmarks pass unchanged limits. No
-frontend TypeScript/JS files were modified in this change (last verified
-frontend run: 311 cases, `351492`-byte panels / `7280`-byte helpers).
-Settled stay-room protection, fresh-origin preference over quiet settled stay
-rooms, and multi-slot visitor-exit protection (`occupancy_evidence_version: 4`,
-retaining `selected_path_version: 3` and Store 7 / v4) are implemented locally,
-not deployed. [Section 19.0](#current-local-conformance) distinguishes current
+**Current local validation passed (2026-12-10):** 3600 Python tests,
+100% statement and branch coverage (8752 statements/3418 branches); distinct 99
+incident cases pass. Ruff, strict mypy (193 source files), independent code
+review (zero production defects; all four test-strength gaps resolved and
+re-verified), and standalone 100-event performance benchmarks pass unchanged
+limits. No frontend TypeScript/JS files were modified in this change (last
+verified frontend run: 311 cases, `351492`-byte panels / `7280`-byte helpers).
+Endpoint-vs-branch continuation tier protection, settled stay-room protection,
+fresh-origin preference over quiet settled stay rooms, and multi-slot
+visitor-exit protection (`occupancy_evidence_version: 4`, retaining
+`selected_path_version: 3` and Store 7 / v4) are implemented locally, not
+deployed. [Section 19.0](#current-local-conformance) distinguishes current
 results from historical green. No deployment, live restart, or physical
 actuation is claimed.
+
+### Approved endpoint-vs-branch continuation tier amendment - 2026-12-10
+
+Resolved the December 10, 2026 Shaila-office false-off and `unsupported_jump`
+incident (`2026-12-10` `5:00–5:01 PM EST` / `22:00–22:01Z`, originating in the
+`21:29Z` upstairs stair-climb doorway bleed) in which a second occupant climbed
+the stairs into `upstairs_hallway` while `shaila_office` was a quiet settled
+`stay_pir` room (`tier 0`) and a live stair-descent/climb prefix (`tier 2`)
+existed on the other slot. Previously, `SelectedPaths._continuation` preferred
+any direct `endpoint` candidate ahead of all `branch` candidates regardless of
+stay-room tier, causing `upstairs_hallway` to steal the quiet settled
+`shaila_office` endpoint instead of branching from the live `upstairs_stairs`
+prefix, collapsing the two household slots onto one occupant, releasing
+`shaila_office`, and rejecting Shaila's later real `shaila_office` motion at
+`22:00:54Z` as `unsupported_jump` until she pressed the wall switch manually at
+`22:01:23Z`. This amendment refines `REQ-PATH-011` without changing any frozen
+historical incident oracle or persistence schema (`occupancy_evidence_version: 4`,
+`selected_path_version: 3`, Store `7` / v4). Implementation and complete local
+validation pass; [Section 19.0](#current-local-conformance) records the exact
+red/green replays, boundary controls, independent code-review results, and
+benchmark numbers. The completed temporary working spec has been removed; the
+incident regression
+([settled-stay stolen over live branch](tests/incidents/test_inc_2026_12_10_2200z_settled_stay_stolen_over_live_branch.py))
+is retained permanently.
+
+- **REQ-PATH-011 amendment (tier-first branch-vs-endpoint continuation with
+  confidence guard):** In `SelectedPaths._continuation`, partition `incoming`
+  prefixes strictly to different-zone endpoints (`item[0].endpoint.zone !=
+  target.zone`) so same-zone prefixes remain in `residents`. When both direct
+  `endpoints` and historical `branches` are eligible, evaluate
+  `_branch_beats_endpoint(endpoint, ep_tier, branch, br_tier)`: a branch beats
+  the best endpoint iff `br_tier > ep_tier` and `(ep_tier == 0 or
+  branch.track_confidence == "confirmed" or endpoint.track_confidence !=
+  "confirmed")`. When one or more branches satisfy this predicate, select
+  `max(winning_branches, key=_branch_key)` rather than stealing the lower-tier
+  endpoint. This protects quiet settled stay-room endpoints (`ep_tier == 0`)
+  against stealing whenever any higher-tier live branch exists and protects
+  active known-ON stay-room endpoints (`ep_tier == 1`) against confirmed
+  unprotected branches (`br_tier == 2`), while preserving preference for a
+  `confirmed` tier-1 active resident over a `provisional` tier-2 branch (the
+  frozen `2026-11-04` master-bathroom boundary).
 
 ### Approved settled stay-room protection and multi-slot visitor-exit amendment - 2026-12-08
 
@@ -55,22 +97,22 @@ are retained permanently.
 
 - **REQ-PATH-011 amendment (3-tier stay-room continuation and eviction
   protection):** Partition unresolved qualified `stay_pir` rooms into
-  `qualified_resident_nodes` (currently known-ON, tier 2) and
-  `quiet_stay_nodes` (settled stay-room with `known_on == False`, tier 1), while
-  non-stay/unprotected slots remain tier 0. In `selected_paths.py`, rank
-  eligible continuations by ascending `_continuation_tier` (`0` unprotected <
-  `1` quiet settled stay < `2` active known-ON stay) before recency tie-breaks,
-  with two refinements: (a) an incoming non-stay continuation only receives
-  tier-0 preference when its endpoint is currently `"asserted"` (`known_on` and
-  not health-degraded), preventing `"clearing"` hallway slots from being pulled
-  back into a settled stay room; and (b) same-zone rebinding checks
+  `qualified_resident_nodes` (currently known-ON) and `quiet_stay_nodes`
+  (settled stay-room with `known_on == False`), while non-stay/unprotected
+  slots remain unprotected. In `selected_paths.py`, rank eligible continuations
+  by descending `_continuation_tier` via `max()` (`2` unprotected > `1` active
+  known-ON stay > `0` quiet settled stay) before recency tie-breaks, with two
+  refinements: (a) an incoming non-stay continuation only receives tier-2
+  unprotected preference when its endpoint is currently `"asserted"` (`known_on`
+  and not health-degraded), preventing `"clearing"` hallway slots from being
+  pulled back into a settled stay room; and (b) same-zone rebinding checks
   `endpoint.zone == target.zone` so multi-sensor rooms rebind cleanly across
   sensors in the same zone. Independent slot eviction ranks `U`-empty first,
-  then ascending `_eviction_tier` (`0` unprotected < `1` quiet settled stay <
-  `2` active known-ON stay) before weakest/oldest tie-breaks.
+  then ascending `_eviction_tier` via `min()` (`0` unprotected < `1` quiet
+  settled stay < `2` active known-ON stay) before weakest/oldest tie-breaks.
 - **REQ-PATH-011 / REQ-PATH-008 amendment (fresh-origin preference over settled
   stay rooms):** When `count >= 2` and every eligible continuation would steal a
-  different-zone settled stay-room slot (`continuation_tier > 0` and
+  different-zone settled stay-room slot (`continuation_tier < 2` and
   `endpoint.zone != target.zone`), prefer installing a fresh unconsumed adjacent
   origin (`_origin(..., require_fresh=True)`, requiring
   `state.traversal_valid_until is not None and target.at < state.traversal_valid_until`)
@@ -82,9 +124,8 @@ are retained permanently.
 - **REQ-PATH-010 amendment (multi-slot visitor-exit protection):** A
   `direct_departure` transition from a stay zone suppresses resolution of that
   zone's unresolved `OccupancyEvidence` when another slot remains in that zone
-  after the selected transition (or a current known-ON noninteraction stay
-  episode remains active in the zone), preventing a brief visitor entry/exit
-  from clearing an occupied stay room while preserving single-occupant exit
+  after the selected transition, preventing a brief visitor entry/exit from
+  clearing an occupied stay room while preserving single-occupant exit
   resolution.
 - **REQ-STATE-011 / REQ-STATE-014 amendment:** Increment
   `occupancy_evidence_version` from `3` to `4` in
@@ -2823,7 +2864,98 @@ references remain in [Section 19.5](#deferred-operational-obligations) and
 
 <a id="current-local-conformance"></a>
 
-### 19.0 Current local conformance - 2026-12-08
+### 19.0 Current local conformance - 2026-12-10
+
+**PASS, local implementation only.** Tier-first branch-vs-endpoint continuation
+with confidence guard (`SelectedPaths._branch_beats_endpoint` and same-zone
+incoming exclusion in `SelectedPaths._continuation`, retaining
+`occupancy_evidence_version: 4`, `selected_path_version: 3`, and Store 7 / v4)
+resolves the December 10, 2026 Shaila-office false-off and `unsupported_jump`
+rejection incident without regressing any historical incident oracle.
+
+Approved read-only Homelab evidence (`home-assistant/scripts/ha-entity-states.sh`,
+`ha-history.sh`, `ha-ws-readonly.py`, and `home-assistant/predictive-controls-map.yaml`,
+cached temporarily under ignored `homelab/tmp/inc-20261210/` during
+investigation and removed at cleanup) established the exact causal chain:
+
+1. **Deployment context:** Live Home Assistant was still running the pre-Dec-8
+   build during the `2026-12-10` `5:00–5:01 PM EST` (`22:00–22:01Z`) incident,
+   AND replaying the captured `21:07:30Z–22:01:23Z` sequence directly against
+   the already-implemented Round 1 (`b914212`) build reproduced the same
+   two-stage failure.
+2. **Root cause (`SelectedPaths._continuation`):** While Shaila sat settled in
+   quiet `shaila_office` (`tier 0`, `known_on == False`), Alex climbed
+   `living_room -> upstairs_stairs` (`21:29:15Z`), briefly bled the open
+   `upstairs_bathroom` doorway (`21:29:28Z`, moving Slot 2's endpoint from
+   `upstairs_stairs` to `upstairs_bathroom` while `upstairs_stairs` remained a
+   live, still-ON `tier 2` branch prefix), and stepped into `upstairs_hallway`
+   (`21:29:44Z`). Because `SelectedPaths._continuation` returned any direct
+   `endpoint` ahead of all `branch` candidates regardless of tier, `upstairs_hallway`
+   stole the quiet settled `shaila_office` endpoint (`tier 0`) instead of
+   branching from the live `upstairs_stairs` prefix (`tier 2`), releasing
+   `shaila_office` to `inactive_below_on` and collapsing both slots onto Alex.
+   Later, when Shaila moved in `shaila_office` (`22:00:54Z`) while both slots
+   were occupied elsewhere (`living_room` and `master_bedroom`), the real office
+   motion was rejected as `unsupported_jump`, forcing a manual wall-switch
+   press (`event.shaila_office_fan_light_scene_002` at `22:01:23.598683Z`).
+3. **Fix (`selected_paths.py`):** Added `_branch_beats_endpoint` requiring
+   `br_tier > ep_tier and (ep_tier == 0 or branch.track_confidence == "confirmed"
+   or endpoint.track_confidence != "confirmed")`, selected
+   `max(winning_branches, key=_branch_key)` when non-empty, and excluded
+   same-zone endpoints (`item[0].endpoint.zone != target.zone`) from `incoming`
+   prefixes. This preserves the `2026-11-04` master-bathroom boundary where a
+   `confirmed` tier-1 active resident beats a `provisional` tier-2 branch.
+
+**Disconfirming check:** A replay showing that live HA's `unsupported_jump` was
+caused solely by pre-Round-1 deployment drift (i.e., that Round 1 `b914212`
+already kept `shaila_office` active through `21:29:44Z–22:01:23Z` without
+entering `release_pending` or `unsupported_jump`) would have disproved a
+remaining model bug; instead, replaying the captured sequence on unchanged
+`b914212` reproduced the exact `shaila_office` steal at `21:29:44Z`, OFF edge
+before `21:36:00Z`, and `unsupported_jump` rejection at `22:00:54Z`.
+
+**Pre-fix RED / Post-fix GREEN proof:**
+Running
+`tests/incidents/test_inc_2026_12_10_2200z_settled_stay_stolen_over_live_branch.py`
+against unchanged `b914212` behavior failed both positive incident tests
+(`test_inc_2026_12_10_2200z_stair_bleed_preserves_settled_stay_off_edge` failed
+with `shaila_office falsely turned off after stair climb with doorway bleed` /
+`inactive_below_on`; `test_inc_2026_12_10_2200z_settled_stay_stolen_over_live_branch`
+failed with `shaila_office entered release_pending after stair climb` and
+subsequent `unsupported_jump` at `22:00:54Z`) while the inverse solo-exit
+control (`test_inc_2026_12_10_2200z_inverse_solo_exit_from_settled_stay_releases`)
+passed. With the fix applied, all 3 tests pass cleanly, including explicit
+public OFF-edge assertions (absent on positive replay, emitted on inverse solo
+exit) and inline manual-switch `active is True` evidence write verification at
+`22:01:23.598683Z`.
+
+| Executed gate | Completed result |
+| --- | --- |
+| Targeted incident + unit boundary regressions (`test_inc_2026_12_10_2200z_settled_stay_stolen_over_live_branch.py` + `test_selected_paths.py`) | 129 passed in 2.43s (all 3 incident cases + all 10 branch-vs-endpoint tier/confidence/same-zone/multi-prefix boundary sub-cases) |
+| Explicit retained incident suite (`tests/incidents/`) | 99 passed in 70.15s; zero skips; all historical incident oracles unchanged |
+| Full `.venv/bin/pytest -n 12 -q` | 3600 passed in 277.54s; fresh 100.00% statement and branch coverage (8752 statements / 3418 branches; zero missing / zero partial; no exclusions added) |
+| Repository Ruff / strict mypy | Pass (`.venv/bin/ruff check .`, `.venv/bin/mypy custom_components tests benchmarks` across 193 source files) |
+| Standalone `.venv/bin/python benchmarks/occupancy_performance.py --events 100` | Pass (`"passed": true`); core count=2 `p50/p95/p99/max = 3.201/3.608/4.527/4.801ms` (`byte_stable_persistence: true`, all bounded gates true); 11 positive fast-path workloads 100/100, worst `p99/max = 3.664/3.697ms`; negative `rejected_jump` 100/100 with zero ON, `p99/max = 2.592/2.606ms`; timers `pending_expiry` `0.223/0.326ms`, `unsupported_on_health_deadline` `1.159/1.459ms` |
+| Independent final read-only code review (`code-review`) | Zero production defects in `selected_paths.py`; four test-strength gaps identified and resolved (explicit public OFF-edge test for the `21:29:44Z` stair bleed, inline `22:01:23.598683Z` active write/evidence assertion, pre-exit ON + post-exit OFF assertions on inverse solo-exit control, and unit sub-cases for `ep_tier=0` confirmed-vs-provisional and multi-prefix `_branch_key` ordering), all re-verified across every gate |
+
+Performance ran standalone without coverage or concurrent workers on the shared
+Linux VM (Python 3.12.16) against the final unmodified production code. No
+frontend JS/TS files changed. Exactly three adversarial working-spec hardening
+passes, independent read-only final code review, canonical reconciliation, and
+working-spec deletion are complete.
+
+**Deployment remains separate:** deploy the updated `hacs-predictive-controls`
+backend (which includes both the Round 1 `2026-12-08` fixes and this Round 2
+`2026-12-10` fix) together with the updated `homelab` map
+(`home-assistant/predictive-controls-map.yaml`) and automation
+(`home-assistant/automations/Control Shaila office fan light by motion.yml`),
+then reload/restart Home Assistant. Preserve original inference/learning
+backups; `occupancy_evidence_version: 4` cold-starts inference atomically
+without altering user configuration. Rollback restores the prior backend and
+matching prior backup plus the prior Homelab map/automation YAML. No live
+deployment, restart, push, or physical-light actuation occurred.
+
+#### Historical December 8 Local Qualification
 
 **PASS, local implementation only.** Settled stay-room protection, fresh-origin
 override over settled stay rooms, and multi-slot visitor-exit protection

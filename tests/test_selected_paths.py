@@ -1171,3 +1171,196 @@ def test_settled_stay_zone_rebind_ignores_stale_clear_incoming_only() -> None:
     assert [p.endpoint.node_id for p in ordinary.located] == ["c", "c"]
 
 
+def test_continuation_branch_beats_lower_tier_endpoint_with_confidence_guard() -> None:
+    # 1. Quiet settled endpoint (Tier 0, confirmed) vs live active-resident
+    # branch (Tier 1, confirmed): branch wins and preserves the settled stay.
+    settled_vs_resident = Scene(2, graph((
+        ("a", "b"), ("b", "s"), ("s", "t"),
+        ("x", "h"), ("h", "g"), ("h", "t"),
+    )))
+    for sec, node in enumerate(("a", "b", "s")):
+        settled_vs_resident.send(node, sec)
+    for node in ("a", "b", "s"):
+        settled_vs_resident.clear(node, 4)
+    for sec, node in ((5, "x"), (6, "h"), (7, "g")):
+        settled_vs_resident.send(node, sec)
+    auth = settled_vs_resident.send(
+        "t", 8,
+        resident_nodes=frozenset({"g"}),
+        settled_stay_nodes=frozenset({"s"}),
+    )
+    assert auth is not None and auth.path_node_ids[-2:] == ("h", "t")
+    assert {p.endpoint.node_id for p in settled_vs_resident.located} == {"s", "t"}
+
+    # 2. Quiet settled endpoint (Tier 0, confirmed) vs provisional Tier 2
+    # branch: ep_tier == 0 allows the live branch so quiet stays are not stolen.
+    settled_vs_prov = Scene(2, graph((
+        ("a", "b"), ("b", "s"), ("s", "t"),
+        ("m", "h"), ("m", "t"),
+    )))
+    for sec, node in enumerate(("a", "b", "s")):
+        settled_vs_prov.send(node, sec)
+    for node in ("a", "b", "s"):
+        settled_vs_prov.clear(node, 4)
+    settled_vs_prov.send("m", 5)
+    settled_vs_prov.send("h", 6)
+    assert any(
+        p.endpoint.node_id == "h" and p.track_confidence == "provisional"
+        for p in settled_vs_prov.located
+    )
+    auth_sp = settled_vs_prov.send(
+        "t", 7, settled_stay_nodes=frozenset({"s"}),
+    )
+    assert auth_sp is not None and auth_sp.path_node_ids == ("m", "t")
+    assert {p.endpoint.node_id for p in settled_vs_prov.located} == {"s", "t"}
+
+    # 3. Confirmed active-resident endpoint (Tier 1) vs provisional Tier 2
+    # branch (Nov 4 boundary): provisional branch must NOT preempt confirmed
+    # active resident; direct endpoint s -> t wins.
+    active_vs_prov = Scene(2, graph((
+        ("a", "b"), ("b", "s"), ("s", "t"),
+        ("m", "h"), ("m", "t"),
+    )))
+    for sec, node in enumerate(("a", "b", "s")):
+        active_vs_prov.send(node, sec)
+    active_vs_prov.send("m", 5)
+    active_vs_prov.send("h", 6)
+    auth_ap = active_vs_prov.send(
+        "t", 7, resident_nodes=frozenset({"s"}),
+    )
+    assert auth_ap is not None and auth_ap.path_node_ids[-2:] == ("s", "t")
+    assert {p.endpoint.node_id for p in active_vs_prov.located} == {"t", "h"}
+
+    # 4. Confirmed active-resident endpoint (Tier 1) vs confirmed Tier 2
+    # branch: confirmed branch beats Tier 1 active resident and preserves s.
+    active_vs_conf = Scene(2, graph((
+        ("a", "b"), ("b", "s"), ("s", "t"),
+        ("x", "m"), ("m", "h"), ("m", "t"),
+    )))
+    for sec, node in enumerate(("a", "b", "s")):
+        active_vs_conf.send(node, sec)
+    for sec, node in ((5, "x"), (6, "m"), (7, "h")):
+        active_vs_conf.send(node, sec)
+    auth_ac = active_vs_conf.send(
+        "t", 8, resident_nodes=frozenset({"s"}),
+    )
+    assert auth_ac is not None and auth_ac.path_node_ids[-2:] == ("m", "t")
+    assert {p.endpoint.node_id for p in active_vs_conf.located} == {"s", "t"}
+
+    # 5. Multi-branch filtering with 2 slots: confirmed Tier 1 endpoint at s
+    # (whose own prefix node b is also adjacent to t, giving a Tier 1 branch)
+    # alongside a newer provisional Tier 2 branch at n -> k: neither branch is
+    # eligible to beat confirmed Tier 1 endpoint s, so s -> t wins.
+    multi_branch = Scene(2, graph((
+        ("a", "b"), ("b", "s"), ("s", "t"), ("b", "t"),
+        ("n", "k"), ("n", "t"),
+    )))
+    for sec, node in enumerate(("a", "b", "s")):
+        multi_branch.send(node, sec)
+    multi_branch.send("n", 5)
+    multi_branch.send("k", 6)
+    auth_mb = multi_branch.send(
+        "t", 7, resident_nodes=frozenset({"s"}),
+    )
+    assert auth_mb is not None and auth_mb.path_node_ids[-2:] == ("s", "t")
+    assert {p.endpoint.node_id for p in multi_branch.located} == {"t", "k"}
+
+    # 6. Provisional Tier 1 endpoint vs provisional Tier 2 branch: when the
+    # endpoint itself is provisional, higher-tier branch wins.
+    prov_vs_prov = Scene(2, graph((
+        ("b", "s"), ("s", "t"),
+        ("m", "h"), ("m", "t"),
+    )))
+    prov_vs_prov.send("b", 1)
+    prov_vs_prov.send("s", 2)
+    prov_vs_prov.send("m", 3)
+    prov_vs_prov.send("h", 4)
+    assert all(p.track_confidence == "provisional" for p in prov_vs_prov.located)
+    auth_pp = prov_vs_prov.send("t", 5, resident_nodes=frozenset({"s"}))
+    assert auth_pp is not None and auth_pp.path_node_ids == ("m", "t")
+    assert {p.endpoint.node_id for p in prov_vs_prov.located} == {"s", "t"}
+
+    # 7. Inverse (equal tier): when both endpoint and branch are Tier 1 active
+    # residents, direct endpoint still beats prefix-rewinding branch.
+    equal_tier = Scene(2, graph((
+        ("a", "b"), ("b", "s"), ("s", "t"),
+        ("x", "h"), ("h", "g"), ("h", "t"),
+    )))
+    for sec, node in enumerate(("a", "b", "s")):
+        equal_tier.send(node, sec)
+    for sec, node in ((5, "x"), (6, "h"), (7, "g")):
+        equal_tier.send(node, sec)
+    auth_eq = equal_tier.send(
+        "t", 8, resident_nodes=frozenset({"s", "g"}),
+    )
+    assert auth_eq is not None and auth_eq.path_node_ids[-2:] == ("s", "t")
+    assert {p.endpoint.node_id for p in equal_tier.located} == {"t", "g"}
+
+    # 8. Active incoming into a settled stay zone excludes same-zone branches:
+    # Slot 0 is settled at c with its own still-ON prefix node h adjacent to c
+    # (which would otherwise form a Tier-2 same-zone branch), while Slot 1 is an
+    # active resident incoming at b (Tier 1). Because incoming replaces
+    # endpoints, same-zone branches are excluded so b -> c converges.
+    incoming_excl = Scene(2, graph((
+        ("a", "h"), ("h", "c"), ("x", "y"), ("y", "b"), ("b", "c"),
+    )))
+    for sec, node in enumerate(("a", "h", "c")):
+        incoming_excl.send(node, sec)
+    incoming_excl.clear("c", 3)
+    incoming_excl.send("x", 4)
+    incoming_excl.send("y", 5)
+    incoming_excl.send("b", 6, settled_stay_nodes=frozenset({"c"}))
+    auth_inc = incoming_excl.send(
+        "c", 7,
+        resident_nodes=frozenset({"b"}),
+        settled_stay_nodes=frozenset({"c"}),
+    )
+    assert auth_inc is not None and auth_inc.path_node_ids[-2:] == ("b", "c")
+    assert [p.endpoint.node_id for p in incoming_excl.located] == ["c", "c"]
+
+    # 9. Confirmed Tier 0 settled endpoint vs provisional Tier 1 branch:
+    # ep_tier == 0 permits even a provisional Tier 1 branch so quiet stays are
+    # not stolen regardless of branch tier or confidence.
+    settled_vs_prov_t1 = Scene(2, graph((
+        ("a", "b"), ("b", "s"), ("s", "t"),
+        ("h", "g"), ("h", "t"),
+    )))
+    for sec, node in enumerate(("a", "b", "s")):
+        settled_vs_prov_t1.send(node, sec)
+    for node in ("a", "b", "s"):
+        settled_vs_prov_t1.clear(node, 4)
+    settled_vs_prov_t1.send("h", 5)
+    settled_vs_prov_t1.send("g", 6)
+    assert any(
+        p.endpoint.node_id == "g" and p.track_confidence == "provisional"
+        for p in settled_vs_prov_t1.located
+    )
+    auth_sp1 = settled_vs_prov_t1.send(
+        "t", 7,
+        resident_nodes=frozenset({"g"}),
+        settled_stay_nodes=frozenset({"s"}),
+    )
+    assert auth_sp1 is not None and auth_sp1.path_node_ids == ("h", "t")
+    assert {p.endpoint.node_id for p in settled_vs_prov_t1.located} == {"s", "t"}
+
+    # 10. Multiple qualifying branches on one slot: when two still-ON prefixes
+    # (p1 and newer p2) both beat a Tier 0 settled endpoint, max(..., _branch_key)
+    # selects the newer prefix p2 -> t and preserves settled s.
+    multi_winning = Scene(2, graph((
+        ("a", "b"), ("b", "s"), ("s", "t"),
+        ("p1", "p2"), ("p2", "h"), ("p1", "t"), ("p2", "t"),
+    )))
+    for sec, node in enumerate(("a", "b", "s")):
+        multi_winning.send(node, sec)
+    for node in ("a", "b", "s"):
+        multi_winning.clear(node, 4)
+    for sec, node in ((5, "p1"), (6, "p2"), (7, "h")):
+        multi_winning.send(node, sec)
+    auth_mw = multi_winning.send(
+        "t", 8, settled_stay_nodes=frozenset({"s"}),
+    )
+    assert auth_mw is not None and auth_mw.path_node_ids[-2:] == ("p2", "t")
+    assert {p.endpoint.node_id for p in multi_winning.located} == {"s", "t"}
+
+
+

@@ -684,6 +684,19 @@ class SelectedPaths:
             return 1
         return 0
 
+    @staticmethod
+    def _branch_beats_endpoint(
+        endpoint: SelectedPath,
+        ep_tier: int,
+        branch: SelectedPath,
+        br_tier: int,
+    ) -> bool:
+        return br_tier > ep_tier and (
+            ep_tier == 0
+            or branch.track_confidence == "confirmed"
+            or endpoint.track_confidence != "confirmed"
+        )
+
     def _continuation(
         self, target: SelectedVisit, states: dict[str, EpisodeState],
         resident_nodes: frozenset[str] = frozenset(),
@@ -715,21 +728,51 @@ class SelectedPaths:
                         or states[p.endpoint.node_id].status == "asserted"
                     )
                 ]
-                endpoints = incoming or residents
-            selected = max(endpoints, key=lambda path: (
+                if incoming:
+                    endpoints = incoming
+                    branches = [
+                        item for item in branches
+                        if item[0].endpoint.zone != target.zone
+                    ]
+                else:
+                    endpoints = residents
+
+        def _branch_key(
+            item: tuple[SelectedPath, tuple[SelectedVisit, ...]],
+        ) -> tuple[object, ...]:
+            return (
                 self._continuation_tier(
-                    path, target.zone, resident_nodes, settled_stay_nodes,
+                    item[0], target.zone, resident_nodes, settled_stay_nodes,
                 ),
-                path.updated_at, _path_key(path),
-            ))
-            return selected, selected.route
-        return max(branches, key=lambda item: (
+                item[1][-1].causal_at, item[0].updated_at,
+                _path_key(item[0]), item[0].causal_rank(item[1][-1]),
+            )
+
+        best_endpoint = max(endpoints, key=lambda path: (
             self._continuation_tier(
-                item[0], target.zone, resident_nodes, settled_stay_nodes,
+                path, target.zone, resident_nodes, settled_stay_nodes,
             ),
-            item[1][-1].causal_at, item[0].updated_at,
-            _path_key(item[0]), item[0].causal_rank(item[1][-1]),
+            path.updated_at, _path_key(path),
         ), default=None)
+        if best_endpoint is not None:
+            ep_tier = self._continuation_tier(
+                best_endpoint, target.zone, resident_nodes, settled_stay_nodes,
+            )
+            winning_branches = [
+                item for item in branches
+                if self._branch_beats_endpoint(
+                    best_endpoint,
+                    ep_tier,
+                    item[0],
+                    self._continuation_tier(
+                        item[0], target.zone, resident_nodes, settled_stay_nodes,
+                    ),
+                )
+            ]
+            if winning_branches:
+                return max(winning_branches, key=_branch_key)
+            return best_endpoint, best_endpoint.route
+        return max(branches, key=_branch_key, default=None)
 
     def _origin(
         self, target: SelectedVisit, states: dict[str, EpisodeState],
